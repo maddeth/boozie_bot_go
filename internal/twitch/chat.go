@@ -2,16 +2,11 @@ package twitch
 
 import (
 	"log/slog"
-	"regexp"
-	"strings"
 	"sync"
 	"time"
 
 	twitch "github.com/gempir/go-twitch-irc/v4"
 )
-
-// invisibleCharRE matches invisible/zero-width characters used for message deduplication.
-var invisibleCharRE = regexp.MustCompile(`[\x{034F}\x{200B}-\x{200D}\x{FEFF}\x{00A0}\x{180E}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{206F}\x{3000}\x{F3A0}]`)
 
 // ChatUser holds user information extracted from a Twitch chat message.
 type ChatUser struct {
@@ -53,7 +48,7 @@ type ChatClient struct {
 
 	mu             sync.Mutex
 	client         *twitch.Client
-	recentMessages map[string]time.Time
+	recentMessages map[string]time.Time // keyed by Twitch message ID
 }
 
 // NewChatClient creates a new IRC chat client.
@@ -144,26 +139,28 @@ func (cc *ChatClient) onMessage(msg twitch.PrivateMessage) {
 		return
 	}
 
-	// Deduplication: strip invisible chars and check for recent duplicates
-	cleanText := strings.TrimSpace(invisibleCharRE.ReplaceAllString(msg.Message, ""))
-	dedupeKey := strings.ToLower(msg.User.Name) + ":" + cleanText
-
-	cc.mu.Lock()
-	now := time.Now()
-	lastSeen, exists := cc.recentMessages[dedupeKey]
-	cc.recentMessages[dedupeKey] = now
-
-	// Clean up old entries (older than 5s)
-	for k, t := range cc.recentMessages {
-		if now.Sub(t) > 5*time.Second {
-			delete(cc.recentMessages, k)
+	// Deduplicate by Twitch's unique message ID. Twitch assigns a unique
+	// UUID to every PRIVMSG, so this only catches true duplicates (which
+	// should not occur in normal operation). The previous text-based
+	// dedupe incorrectly dropped legitimate repeated messages from the
+	// same user within 2 seconds (e.g. "lol", emote-only messages).
+	if msg.ID != "" {
+		cc.mu.Lock()
+		now := time.Now()
+		if _, exists := cc.recentMessages[msg.ID]; exists {
+			cc.mu.Unlock()
+			slog.Debug("skipping duplicate message id", "user", msg.User.Name, "id", msg.ID)
+			return
 		}
-	}
-	cc.mu.Unlock()
+		cc.recentMessages[msg.ID] = now
 
-	if exists && now.Sub(lastSeen) < 2*time.Second {
-		slog.Debug("skipping duplicate message", "user", msg.User.Name)
-		return
+		// Clean up old entries (older than 5s).
+		for k, t := range cc.recentMessages {
+			if now.Sub(t) > 5*time.Second {
+				delete(cc.recentMessages, k)
+			}
+		}
+		cc.mu.Unlock()
 	}
 
 	if cc.handler == nil {
