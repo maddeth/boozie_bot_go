@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/maddeth/boozie-bot/internal/config"
 	"github.com/maddeth/boozie-bot/internal/services"
@@ -49,8 +50,8 @@ type Bot struct {
 	chatters sync.Map
 
 	// !sr cooldowns (only allocated when Spotify is enabled).
-	srUserCooldown  *cooldownMap // per-user rate limit
-	srTrackCooldown *cooldownMap // per-track duplicate-prevention window
+	srUserCooldown  *cooldownMap    // per-user rate limit
+	srTrackCooldown *cooldownMap    // per-track duplicate-prevention window
 	songLog         *songRequestLog // tracks who requested each song
 
 	// Precomputed command prefixes from config (e.g. "!eggs", "!addeggs")
@@ -182,7 +183,7 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 		b.cmdQuote(ctx, msg)
 	case lowerText == "!sr" || strings.HasPrefix(lowerText, "!sr "):
 		b.cmdSongRequest(ctx, msg)
-	case lowerText == "!song":
+	case lowerText == "!song" || lowerText == "!currentsongthatsplaying":
 		b.cmdSong(ctx, msg)
 	case lowerText == "!songqueue" || lowerText == "!sq":
 		b.cmdSongQueue(ctx, msg)
@@ -331,6 +332,21 @@ func (b *Bot) RetryPendingShoutouts(ctx context.Context) {
 // become eligible again. Called by the periodic poll on the stream offline edge.
 func (b *Bot) ResetStreamShoutouts() {
 	b.shoutouts.ResetStreamShoutouts()
+}
+
+// CleanupSongRequestState removes expired entries from the !sr cooldown maps
+// and the song request log. Called periodically from the main tick to prevent
+// unbounded memory growth over long-running streams.
+func (b *Bot) CleanupSongRequestState() {
+	if b.srUserCooldown != nil {
+		b.srUserCooldown.cleanup(2 * time.Hour)
+	}
+	if b.srTrackCooldown != nil {
+		b.srTrackCooldown.cleanup(2 * time.Hour)
+	}
+	if b.songLog != nil {
+		b.songLog.cleanup(2 * time.Hour)
+	}
 }
 
 // UpdateChatters replaces the chatters map with fresh data from a Helix API fetch.

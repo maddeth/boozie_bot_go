@@ -37,7 +37,59 @@ type DistributionResult struct {
 	RewardErrors     int            `json:"rewardErrors"`
 }
 
+// subTierCache provides a TTL-based cache for Twitch subscription tier lookups
+// to avoid N+1 Helix API calls during egg distribution. Each tick refreshes
+// the cache; entries older than the TTL are re-fetched.
+type subTierCache struct {
+	mu      sync.RWMutex
+	entries map[string]subTierEntry
+	ttl     time.Duration
+}
+
+type subTierEntry struct {
+	tier      string
+	timestamp time.Time
+}
+
+func newSubTierCache(ttl time.Duration) *subTierCache {
+	return &subTierCache{
+		entries: make(map[string]subTierEntry),
+		ttl:     ttl,
+	}
+}
+
+func (c *subTierCache) get(userID string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e, ok := c.entries[userID]
+	if !ok || time.Since(e.timestamp) > c.ttl {
+		return "", false
+	}
+	return e.tier, true
+}
+
+func (c *subTierCache) set(userID, tier string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[userID] = subTierEntry{tier: tier, timestamp: time.Now()}
+}
+
+// cleanup removes stale entries to prevent unbounded growth.
+func (c *subTierCache) cleanup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, e := range c.entries {
+		if time.Since(e.timestamp) > c.ttl {
+			delete(c.entries, id)
+		}
+	}
+}
+
 var (
+	// subTierCache caches subscription tier lookups to avoid hitting the Helix
+	// API for every chatter on every distribution tick.
+	subTierCacheInstance = newSubTierCache(30 * time.Minute)
+
 	lastDistributionMu     sync.RWMutex
 	lastDistributionResult *DistributionResult
 
@@ -155,8 +207,8 @@ func main() {
 		spotifySettings := services.NewSpotifyRuntimeSettings()
 		spotifySvc = services.NewSpotifyService(spotify.NewClient(spotifyTokens), wsServer, spotifySettings)
 		slog.Info("spotify integration enabled",
-			"songRequestCost", cfg.Spotify.SongRequestCost,
-			"cooldownSeconds", cfg.Spotify.SongRequestCooldownSeconds,
+			"songRequestCost", *cfg.Spotify.SongRequestCost,
+			"cooldownSeconds", *cfg.Spotify.SongRequestCooldownSeconds,
 			"authorized", spotifyTokens.IsAuthorized(),
 		)
 	} else {
@@ -499,6 +551,12 @@ func runPeriodicTick(
 	// EventSub message ID dedup cleanup
 	eventSub.CleanupSeenIDs()
 
+	// Clean up expired !sr cooldown and song log entries
+	botInstance.CleanupSongRequestState()
+
+	// Prune stale sub-tier cache entries
+	subTierCacheInstance.cleanup()
+
 	// TTS file cleanup (remove .mp3 files older than 5 minutes)
 	cleanupTTSFiles(cfg.TTSDirectory)
 
@@ -527,7 +585,7 @@ func runPeriodicTick(
 			botInstance.UpdateChatters(chatters)
 
 			// Distribute points to active chatters
-			result := distributeEggs(ctx, chatters, helix, userSvc, eggSvc, cfg)
+			result := distributeEggs(ctx, chatters, helix, userSvc, eggSvc, cfg, subTierCacheInstance)
 			result.StreamLive = true
 			lastDistributionMu.Lock()
 			lastDistributionResult = result
@@ -575,6 +633,7 @@ func distributeEggs(
 	userSvc *services.UserService,
 	eggSvc *services.EggService,
 	cfg *config.Config,
+	subCache *subTierCache,
 ) *DistributionResult {
 	seen := make(map[string]bool, len(chatters))
 	result := &DistributionResult{
@@ -590,11 +649,16 @@ func distributeEggs(
 		}
 		seen[userID] = true
 
-		tier, err := helix.GetSubscription(ctx, userID)
-		if err != nil {
-			slog.Warn("sub lookup failed during distribution", "user", displayName, "error", err)
-			tier = "0" // Still reward them at base rate
-			result.SubLookupErrors++
+		tier, cached := subCache.get(userID)
+		var err error
+		if !cached {
+			tier, err = helix.GetSubscription(ctx, userID)
+			if err != nil {
+				slog.Warn("sub lookup failed during distribution", "user", displayName, "error", err)
+				tier = "0" // Still reward them at base rate
+				result.SubLookupErrors++
+			}
+			subCache.set(userID, tier)
 		}
 
 		// Reward based on tier (Go GetSubscription returns "0", "1", "2", "3")

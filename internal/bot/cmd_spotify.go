@@ -61,6 +61,20 @@ func (c *cooldownMap) mark(key string) {
 	c.last[key] = time.Now()
 }
 
+
+// cleanup removes entries older than maxAge. Called periodically to prevent
+// unbounded growth of the map over long-running streams.
+func (c *cooldownMap) cleanup(maxAge time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cutoff := time.Now().Add(-maxAge)
+	for key, t := range c.last {
+		if t.Before(cutoff) {
+			delete(c.last, key)
+		}
+	}
+}
+
 // songRequestEntry records who requested a track and when.
 type songRequestEntry struct {
 	Requester    string    // Twitch display name
@@ -126,10 +140,10 @@ func (b *Bot) cmdSongRequest(ctx context.Context, msg *twitch.ChatMessage) {
 		return
 	}
 
-	cost := b.cfg.Spotify.SongRequestCost
-	cooldown := time.Duration(b.cfg.Spotify.SongRequestCooldownSeconds) * time.Second
-	maxDur := time.Duration(b.cfg.Spotify.MaxTrackDurationSeconds) * time.Second
-	dupeCD := time.Duration(b.cfg.Spotify.DuplicateCooldownSeconds) * time.Second
+	cost := *b.cfg.Spotify.SongRequestCost
+	cooldown := time.Duration(*b.cfg.Spotify.SongRequestCooldownSeconds) * time.Second
+	maxDur := time.Duration(*b.cfg.Spotify.MaxTrackDurationSeconds) * time.Second
+	dupeCD := time.Duration(*b.cfg.Spotify.DuplicateCooldownSeconds) * time.Second
 
 	// Per-user cooldown (skipped for mods/broadcaster - they tend to test).
 	if !b.isMod(ctx, msg) {
