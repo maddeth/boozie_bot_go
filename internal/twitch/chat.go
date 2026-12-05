@@ -1,8 +1,10 @@
 package twitch
 
 import (
+	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	twitch "github.com/gempir/go-twitch-irc/v4"
@@ -49,6 +51,10 @@ type ChatClient struct {
 	mu             sync.Mutex
 	client         *twitch.Client
 	recentMessages map[string]time.Time // keyed by Twitch message ID
+
+	// messagesReceived counts all PRIVMSGs that passed dedupe and were
+	// forwarded to the handler. Logged periodically for observability.
+	messagesReceived atomic.Int64
 }
 
 // NewChatClient creates a new IRC chat client.
@@ -69,6 +75,12 @@ func (cc *ChatClient) OnMessage(handler MessageHandler) {
 	cc.handler = handler
 }
 
+// MessagesReceived returns the total number of messages forwarded to the
+// handler since startup. Useful for periodic health logging.
+func (cc *ChatClient) MessagesReceived() int64 {
+	return cc.messagesReceived.Load()
+}
+
 // buildClient creates a new go-twitch-irc client with the given token.
 func (cc *ChatClient) buildClient(token string) {
 	client := twitch.NewClient(cc.username, "oauth:"+token)
@@ -82,9 +94,14 @@ func (cc *ChatClient) buildClient(token string) {
 
 // Connect connects to Twitch IRC with automatic reconnection and token refresh.
 // Blocks indefinitely, reconnecting on errors with exponential backoff.
+// On authentication failures the token is refreshed immediately with no
+// backoff growth, since tokenFunc returns a fresh token on each call.
 func (cc *ChatClient) Connect() error {
 	backoff := 2 * time.Second
 	maxBackoff := 2 * time.Minute
+
+	// Start periodic message count logging.
+	go cc.messageCountLogger()
 
 	for {
 		token, err := cc.tokenFunc()
@@ -100,6 +117,14 @@ func (cc *ChatClient) Connect() error {
 
 		err = cc.client.Connect()
 		if err != nil {
+			if errors.Is(err, twitch.ErrLoginAuthenticationFailed) {
+				// Auth failed — token may be stale. tokenFunc will return
+				// a fresh token on the next iteration, so retry immediately
+				// without growing backoff.
+				slog.Error("IRC auth failed, refreshing token and retrying", "error", err)
+				backoff = 2 * time.Second
+				continue
+			}
 			slog.Error("IRC connection error, reconnecting", "error", err, "backoff", backoff)
 		} else {
 			slog.Warn("IRC connection closed, reconnecting", "backoff", backoff)
@@ -107,6 +132,21 @@ func (cc *ChatClient) Connect() error {
 
 		time.Sleep(backoff)
 		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+// messageCountLogger logs the running total of received messages every 5
+// minutes. This provides observability into chat activity without per-message
+// logging, making silent gaps detectable from logs.
+func (cc *ChatClient) messageCountLogger() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	var lastCount int64
+	for range ticker.C {
+		current := cc.messagesReceived.Load()
+		delta := current - lastCount
+		lastCount = current
+		slog.Info("IRC message stats", "totalReceived", current, "sinceLastLog", delta)
 	}
 }
 
@@ -132,18 +172,15 @@ func (cc *ChatClient) Say(message string) {
 	}
 }
 
-// onMessage handles incoming IRC messages with deduplication and filtering.
+// onMessage handles incoming IRC messages with deduplication.
+//
+// The bot's own messages are NOT filtered here — they are forwarded to the
+// handler so they appear in the /chat overlay. The handler (bot.Bot) is
+// responsible for skipping command processing for the bot's own user ID.
 func (cc *ChatClient) onMessage(msg twitch.PrivateMessage) {
-	// Skip bot's own messages
-	if msg.User.ID == cc.botUserID {
-		return
-	}
-
 	// Deduplicate by Twitch's unique message ID. Twitch assigns a unique
 	// UUID to every PRIVMSG, so this only catches true duplicates (which
-	// should not occur in normal operation). The previous text-based
-	// dedupe incorrectly dropped legitimate repeated messages from the
-	// same user within 2 seconds (e.g. "lol", emote-only messages).
+	// should not occur in normal operation).
 	if msg.ID != "" {
 		cc.mu.Lock()
 		now := time.Now()
@@ -187,5 +224,6 @@ func (cc *ChatClient) onMessage(msg twitch.PrivateMessage) {
 		Time:    msg.Time,
 	}
 
+	cc.messagesReceived.Add(1)
 	cc.handler(chatMsg)
 }

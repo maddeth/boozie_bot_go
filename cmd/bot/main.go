@@ -226,6 +226,7 @@ func main() {
 		}
 		botUsername = botUser.Login
 		slog.Info("resolved bot username from Twitch API", "username", botUsername)
+		cfg.Username = botUser.DisplayName
 	}
 	botTokenFunc := func() (string, error) {
 		return tokenMgr.GetAccessToken(cfg.BoozieBotUserID)
