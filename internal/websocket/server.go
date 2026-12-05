@@ -46,10 +46,10 @@ type Server struct {
 }
 
 type client struct {
-	id      string
-	conn    *websocket.Conn
-	ip      string
-	writeMu sync.Mutex
+	id   string
+	conn *websocket.Conn
+	ip   string
+	send chan []byte // buffered outbound queue; writeLoop is the sole writer
 }
 
 type rateLimitEntry struct {
@@ -78,6 +78,7 @@ const (
 	maxAttemptsPerWindow = 10
 	rateLimitCleanup     = 5 * time.Minute
 	writeTimeout         = 5 * time.Second
+	clientSendBufferSize = 64 // max queued messages per client before culling
 )
 
 // New creates a new WebSocket server on the given port.
@@ -226,6 +227,7 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		id:   uuid.New().String(),
 		conn: conn,
 		ip:   clientIP,
+		send: make(chan []byte, clientSendBufferSize),
 	}
 
 	s.clientsMu.Lock()
@@ -234,6 +236,13 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	s.incrementIP(clientIP)
 
 	slog.Debug("WebSocket client connected", "id", c.id, "ip", clientIP, "total", total+1)
+
+	// Start the per-client writer goroutine. This is the sole caller of
+	// conn.Write, which preserves the single-writer invariant without
+	// a mutex and prevents one slow client from blocking others.
+	s.wg.Add(2)
+	go s.writeLoop(c)
+	go s.readLoop(c)
 
 	// Send cached emotes to new client.
 	s.emoteCacheMu.RLock()
@@ -246,10 +255,27 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		})
 		s.sendToClient(c, envelope)
 	}
+}
 
-	// Client read loop (blocks until disconnect).
-	s.wg.Add(1)
-	go s.readLoop(c)
+// writeLoop is the sole writer for a client connection. It reads from the
+// client's send channel and writes to the WebSocket. When the channel is
+// closed (on removal/shutdown), the goroutine exits and cleans up.
+func (s *Server) writeLoop(c *client) {
+	defer s.wg.Done()
+	for data := range c.send {
+		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+		err := c.conn.Write(ctx, websocket.MessageText, data)
+		cancel()
+		if err != nil {
+			slog.Error("write to client failed", "id", c.id, "error", err)
+			s.removeClient(c)
+			// Drain remaining messages from the channel so it can be
+			// closed cleanly by removeClient without blocking senders.
+			for range c.send {
+			}
+			return
+		}
+	}
 }
 
 func (s *Server) readLoop(c *client) {
@@ -482,19 +508,20 @@ func (s *Server) sendToAll(data []byte) {
 	}
 }
 
+// sendToClient enqueues data onto the client's outbound channel. It never
+// blocks: if the client's buffer is full the client is culled, which
+// prevents one slow consumer from delaying messages to others.
 func (s *Server) sendToClient(c *client, data []byte) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-	defer cancel()
-
-	if err := c.conn.Write(ctx, websocket.MessageText, data); err != nil {
-		slog.Error("write to client failed", "id", c.id, "error", err)
+	select {
+	case c.send <- data:
+	default:
+		slog.Warn("client outbound queue full, dropping client", "id", c.id)
 		go s.removeClient(c)
 	}
 }
 
+// removeClient deletes a client from the registry, closes its send channel
+// (which signals writeLoop to exit), and closes the underlying connection.
 func (s *Server) removeClient(c *client) {
 	s.clientsMu.Lock()
 	_, exists := s.clients[c.id]
@@ -506,6 +533,7 @@ func (s *Server) removeClient(c *client) {
 	s.clientsMu.Unlock()
 
 	s.decrementIP(c.ip)
+	close(c.send) // signal writeLoop to drain and exit
 	c.conn.Close(websocket.StatusNormalClosure, "")
 	slog.Debug("client removed", "id", c.id)
 }
@@ -521,6 +549,7 @@ func (s *Server) shutdown() error {
 	// Close all client connections.
 	s.clientsMu.Lock()
 	for id, c := range s.clients {
+		close(c.send)
 		c.conn.Close(websocket.StatusGoingAway, "server shutting down")
 		delete(s.clients, id)
 	}

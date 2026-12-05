@@ -46,10 +46,10 @@ type SpotifyConf struct {
 	ClientID                   string `json:"clientId"`
 	ClientSecret               string `json:"clientSecret"`
 	RedirectURI                string `json:"redirectUri"`
-	SongRequestCost            int    `json:"songRequestCost"`            // eggs charged per !sr (default: 100)
-	SongRequestCooldownSeconds int    `json:"songRequestCooldownSeconds"` // per-user cooldown (default: 60)
-	MaxTrackDurationSeconds    int    `json:"maxTrackDurationSeconds"`    // reject longer tracks (default: 600 = 10 min, 0 = no limit)
-	DuplicateCooldownSeconds   int    `json:"duplicateCooldownSeconds"`   // reject same track if queued in last N seconds (default: 3600 = 60 min, 0 = no limit)
+	SongRequestCost            *int   `json:"songRequestCost,omitempty"`            // eggs charged per !sr (default: 100, 0 = free)
+	SongRequestCooldownSeconds *int   `json:"songRequestCooldownSeconds,omitempty"` // per-user cooldown (default: 60)
+	MaxTrackDurationSeconds    *int   `json:"maxTrackDurationSeconds,omitempty"`    // reject longer tracks (default: 600 = 10 min, 0 = no limit)
+	DuplicateCooldownSeconds   *int   `json:"duplicateCooldownSeconds,omitempty"`   // reject same track if queued in last N seconds (default: 3600 = 60 min, 0 = no limit)
 }
 
 // rawConfig is the intermediate struct for JSON unmarshalling.
@@ -117,17 +117,23 @@ func Load(path string) (*Config, error) {
 		cfg.PointsEmoji = "🪙"
 	}
 	if cfg.Spotify != nil && cfg.Spotify.Enabled {
-		if cfg.Spotify.SongRequestCost == 0 {
-			cfg.Spotify.SongRequestCost = 100
+		if cfg.Spotify.SongRequestCost == nil {
+			v := 100
+			cfg.Spotify.SongRequestCost = &v
 		}
-		if cfg.Spotify.SongRequestCooldownSeconds == 0 {
-			cfg.Spotify.SongRequestCooldownSeconds = 60
+		if cfg.Spotify.SongRequestCooldownSeconds == nil {
+			v := 60
+			cfg.Spotify.SongRequestCooldownSeconds = &v
 		}
-		if cfg.Spotify.MaxTrackDurationSeconds == 0 {
-			cfg.Spotify.MaxTrackDurationSeconds = 600
+		// MaxTrackDurationSeconds: nil means default 600s, explicit 0 means no limit
+		if cfg.Spotify.MaxTrackDurationSeconds == nil {
+			v := 600
+			cfg.Spotify.MaxTrackDurationSeconds = &v
 		}
-		if cfg.Spotify.DuplicateCooldownSeconds == 0 {
-			cfg.Spotify.DuplicateCooldownSeconds = 3600
+		// DuplicateCooldownSeconds: nil means default 3600s, explicit 0 means no limit
+		if cfg.Spotify.DuplicateCooldownSeconds == nil {
+			v := 3600
+			cfg.Spotify.DuplicateCooldownSeconds = &v
 		}
 	}
 
