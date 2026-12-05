@@ -115,7 +115,8 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 	displayName := msg.User.DisplayName
 	lowerText := strings.ToLower(msg.Text)
 
-	// Broadcast chat message to WebSocket clients (for chat view)
+	// Broadcast incoming chat message to WebSocket clients (for chat view).
+	// Bot outgoing messages are broadcast separately in say/sayf below.
 	var parsedMessage any = msg.Text
 	if b.emotes != nil {
 		parsedMessage = b.emotes.ParseMessage(msg.Text)
@@ -147,6 +148,19 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 	// Check for auto-shoutout
 	if msg.User.ID != "" && b.shoutouts.ShouldAutoShoutout(msg.User.ID) {
 		b.handleAutoShoutout(ctx, msg)
+	}
+
+	// Skip command processing for the bot's own messages to avoid
+	// self-triggering. The message has already been broadcast above.
+	if msg.User.ID == b.cfg.BoozieBotUserID {
+		return
+	}
+
+	// Skip command processing for the bot's own messages to avoid
+	// self-triggering. (Twitch does not normally echo the bot's own
+	// PRIVMSGs back over IRC, so this is defensive.)
+	if msg.User.ID == b.cfg.BoozieBotUserID {
+		return
 	}
 
 	// Route commands (order matters - more specific prefixes first)
@@ -193,14 +207,42 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 	}
 }
 
-// say sends a message to the chat channel.
+// say sends a message to the chat channel and broadcasts it to the
+// /chat overlay. Twitch does not echo the bot's own PRIVMSGs back over
+// IRC, so we broadcast here to make them visible in the overlay.
 func (b *Bot) say(message string) {
 	b.chat.Say(message)
+	b.ws.Broadcast(map[string]any{
+		"type":          "chat",
+		"user":          b.cfg.Username,
+		"message":       message,
+		"parsedMessage": message,
+		"isMod":         false,
+		"isVip":         false,
+		"isSubscriber":  false,
+		"isBroadcaster": false,
+		"color":         "#FF4500",
+		"timestamp":     time.Now().Format("2006-01-02T15:04:05.000Z"),
+	})
 }
 
-// sayf sends a formatted message to the chat channel.
+// sayf sends a formatted message to the chat channel and broadcasts it
+// to the /chat overlay.
 func (b *Bot) sayf(format string, args ...any) {
-	b.chat.Say(fmt.Sprintf(format, args...))
+	message := fmt.Sprintf(format, args...)
+	b.chat.Say(message)
+	b.ws.Broadcast(map[string]any{
+		"type":          "chat",
+		"user":          b.cfg.Username,
+		"message":       message,
+		"parsedMessage": message,
+		"isMod":         false,
+		"isVip":         false,
+		"isSubscriber":  false,
+		"isBroadcaster": false,
+		"color":         "#FF4500",
+		"timestamp":     time.Now().Format("2006-01-02T15:04:05.000Z"),
+	})
 }
 
 // isMod checks if the message sender is a moderator (via badges or database).
