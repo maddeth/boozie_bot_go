@@ -118,6 +118,22 @@ func (s *EntranceSoundService) SetClip(ctx context.Context, twitchUserID, userna
 	return &c, nil
 }
 
+// IsClipUrlTaken reports whether another user has already claimed this clip URL.
+// This prevents duplicate entrance sounds.
+func (s *EntranceSoundService) IsClipUrlTaken(ctx context.Context, twitchUserID, clipURL string) (bool, error) {
+	var existingUserID string
+	err := s.db.QueryRow(ctx,
+		`SELECT twitch_user_id FROM entrance_sound_clips
+		 WHERE clip_url = $1 AND twitch_user_id != $2`,
+		clipURL, twitchUserID,
+	).Scan(&existingUserID)
+	if err != nil {
+		// pgx.ErrNoRows means no duplicate — that's good
+		return false, nil
+	}
+	return true, nil
+}
+
 // ClearClip deletes the user's clip from the database.
 func (s *EntranceSoundService) ClearClip(ctx context.Context, twitchUserID string) error {
 	_, err := s.db.Exec(ctx,

@@ -1,8 +1,11 @@
 package handlers
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/maddeth/boozie-bot/internal/auth"
 	"github.com/maddeth/boozie-bot/internal/services"
@@ -23,6 +26,7 @@ func NewEntranceSoundHandler(svc *services.EntranceSoundService, users *services
 // Register registers entrance sound routes on the given mux.
 func (h *EntranceSoundHandler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/entrance-sound/status", h.auth.AuthenticateToken(http.HandlerFunc(h.status)))
+	mux.Handle("GET /api/entrance-sound/search", h.auth.AuthenticateToken(http.HandlerFunc(h.searchMyinstants)))
 	mux.Handle("POST /api/entrance-sound/clip", h.auth.AuthenticateToken(http.HandlerFunc(h.setClip)))
 	mux.Handle("DELETE /api/entrance-sound/clip", h.auth.AuthenticateToken(http.HandlerFunc(h.deleteClip)))
 }
@@ -113,6 +117,17 @@ func (h *EntranceSoundHandler) setClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check for duplicate clip URL
+	taken, err := h.svc.IsClipUrlTaken(r.Context(), *user.TwitchUserID, body.ClipURL)
+	if err != nil {
+		logAndError(w, "Failed to check for duplicate clip", err)
+		return
+	}
+	if taken {
+		writeError(w, http.StatusConflict, "This sound is already taken by another user. Pick a different one!")
+		return
+	}
+
 	clip, err := h.svc.SetClip(r.Context(), *user.TwitchUserID, user.Username, body.ClipURL, body.DurationMs)
 	if err != nil {
 		logAndError(w, "Failed to set clip", err)
@@ -146,4 +161,106 @@ func (h *EntranceSoundHandler) deleteClip(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Clip cleared"})
+}
+
+
+// myinstantsMP3RE matches /media/sounds/*.mp3 paths in myinstants HTML.
+var myinstantsMP3RE = regexp.MustCompile(`/media/sounds/[^\s"'<>]+\.mp3`)
+
+// searchMyinstants proxies a search query to myinstants.com and returns
+// parsed results as JSON. This avoids CORS issues with client-side fetching.
+func (h *EntranceSoundHandler) searchMyinstants(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query().Get("q")
+	if query == "" {
+		writeError(w, http.StatusBadRequest, "Search query 'q' is required")
+		return
+	}
+
+	// Fetch myinstants search page
+	target := "https://www.myinstants.com/en/search/?name=" + query
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		logAndError(w, "Failed to create request", err)
+		return
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		logAndError(w, "Failed to fetch myinstants search", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		writeError(w, http.StatusBadGateway, "myinstants returned "+resp.Status)
+		return
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		logAndError(w, "Failed to read myinstants response", err)
+		return
+	}
+
+	// Parse mp3 URLs from the HTML. The search page contains entries like:
+	//   '/en/instant/bruh/', '/media/sounds/movie_1.mp3
+	// We extract the /media/sounds/*.mp3 paths and the instant names.
+	html := string(body)
+
+	// Find all mp3 matches
+	mp3Matches := myinstantsMP3RE.FindAllString(html, -1)
+
+	// Also try to extract instant names from the link text
+	// The pattern is: <a href="/en/instant/{slug}/" ... >{name}</a>
+	nameRE := regexp.MustCompile(`<a href="/en/instant/[^"]+"[^>]*>([^<]+)</a>`)
+	nameMatches := nameRE.FindAllStringSubmatch(html, -1)
+
+	type result struct {
+		Name    string `json:"name"`
+		ClipURL string `json:"clipUrl"`
+		Taken   bool   `json:"taken"`
+	}
+
+	var results []result
+	seen := make(map[string]bool)
+	for i, mp3 := range mp3Matches {
+		fullURL := "https://www.myinstants.com" + mp3
+		if seen[fullURL] {
+			continue
+		}
+		seen[fullURL] = true
+
+		name := ""
+		if i < len(nameMatches) {
+			name = strings.TrimSpace(nameMatches[i][1])
+		}
+		if name == "" {
+			// Fallback: derive name from filename
+			name = mp3
+		}
+
+		results = append(results, result{
+			Name:    name,
+			ClipURL: fullURL,
+		})
+	}
+
+	// Check which results are already claimed by other users
+	claims := auth.GetClaims(r.Context())
+	if claims != nil {
+		user, _ := h.users.GetBySupabaseID(r.Context(), claims.Subject)
+		if user != nil && user.TwitchUserID != nil {
+			for i := range results {
+				taken, err := h.svc.IsClipUrlTaken(r.Context(), *user.TwitchUserID, results[i].ClipURL)
+				if err == nil && taken {
+					results[i].Taken = true
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": results,
+		"count":   len(results),
+	})
 }
