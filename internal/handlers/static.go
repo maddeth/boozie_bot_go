@@ -178,6 +178,17 @@ const chatHTML = `<!DOCTYPE html>
             display: inline-block;
         }
 
+        .chat-text img.emote-gigantified {
+            height: 4.5em;
+            max-width: 100%;
+            object-fit: contain;
+        }
+
+        /* Center gigantified emotes in the message bubble */
+        .chat-message:has(img.emote-gigantified) {
+            text-align: center;
+        }
+
         .controls {
             position: fixed;
             top: 20px;
@@ -286,9 +297,16 @@ const chatHTML = `<!DOCTYPE html>
                 return fragments || '';
             }
 
+            // Gigantified detection: single emote segment, render at ~3x size.
+            // Matches 7TV client behaviour: a message that is exactly one emote.
+            var isGigantified = fragments.length === 1 && fragments[0].type === 'emote';
+
             return fragments.map(function(fragment) {
                 if (fragment.type === 'emote') {
                     const emote = fragment.content;
+                    if (isGigantified) {
+                        return '<img src="' + emote.url + '" alt="' + emote.name + '" title="' + emote.name + '" class="emote-gigantified" style="height: 4.5em; vertical-align: middle; margin: 0 2px;">';
+                    }
                     return '<img src="' + emote.url + '" alt="' + emote.name + '" title="' + emote.name + '" style="height: 1.5em; vertical-align: middle; margin: 0 2px;">';
                 } else {
                     return fragment.content.replace(/[&<>"']/g, function(match) {
@@ -437,7 +455,11 @@ const chatHTML = `<!DOCTYPE html>
                     msg.style.fontSize = fontSize + 'px';
                 });
                 document.querySelectorAll('.chat-text img').forEach(function(img) {
-                    img.style.height = '1.5em';
+                    if (img.classList.contains('emote-gigantified')) {
+                        img.style.height = '4.5em';
+                    } else {
+                        img.style.height = '1.5em';
+                    }
                 });
             }
         }
