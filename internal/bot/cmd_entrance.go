@@ -73,7 +73,7 @@ func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 		webAddress = "the website"
 	}
 
-	b.sayf("%s entrance sounds unlocked for %d %s! 🎵 Visit %s to set your sound clip",
+	b.sayf("%s entrance sounds unlocked for %d %s! 🎵 Visit %s/entrance-sound to pick your sound!",
 		msg.User.DisplayName, cost, b.cfg.PointsName, webAddress)
 
 	slog.Info("entrance sound unlocked", "user", msg.User.Name, "cost", cost)
