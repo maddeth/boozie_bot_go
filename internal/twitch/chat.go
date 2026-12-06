@@ -3,6 +3,9 @@ package twitch
 import (
 	"errors"
 	"log/slog"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,12 +26,21 @@ type ChatUser struct {
 	Badges        map[string]int
 }
 
+// ChatGIF represents a single GIF from the Twitch GIF Keyboard (powered by GIPHY).
+type ChatGIF struct {
+	Start int    // zero-based start position in message text (inclusive)
+	End   int    // zero-based end position in message text (inclusive)
+	ID    string // GIPHY media ID
+	URL   string // full GIPHY CDN URL (use as-is, do not modify)
+}
+
 // ChatMessage is our internal representation of a Twitch chat message.
 type ChatMessage struct {
 	User    ChatUser
 	Channel string
 	Text    string // original text (preserved case)
 	Emotes  []*twitch.Emote
+	GIFs    []ChatGIF // parsed from the IRC "gifs" tag (Twitch GIF Keyboard)
 	ID      string
 	Time    time.Time
 }
@@ -172,6 +184,67 @@ func (cc *ChatClient) Say(message string) {
 	}
 }
 
+// parseGIFsTag parses the Twitch IRC "gifs" tag.
+// Format: <start>-<end>|<gifID>|<gifURL>[,<start>-<end>|<gifID>|<gifURL>]...
+// Returns nil if the tag is empty or malformed. GIFs with invalid URLs are dropped.
+func parseGIFsTag(rawGIFs string) []ChatGIF {
+	if rawGIFs == "" {
+		return nil
+	}
+	var gifs []ChatGIF
+	for _, entry := range strings.Split(rawGIFs, ",") {
+		// Format: start-end|gifID|gifURL
+		// The URL is the last field and may contain |? No — Twitch uses | as
+		// the field separator, so split into exactly 3 parts.
+		parts := strings.SplitN(entry, "|", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		posParts := strings.SplitN(parts[0], "-", 2)
+		if len(posParts) != 2 {
+			continue
+		}
+		start, err1 := strconv.Atoi(posParts[0])
+		end, err2 := strconv.Atoi(posParts[1])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		gifURL := parts[2]
+		if !isValidGiphyURL(gifURL) {
+			slog.Warn("dropping GIF with invalid GIPHY URL", "url", gifURL)
+			continue
+		}
+		gifs = append(gifs, ChatGIF{
+			Start: start,
+			End:   end,
+			ID:    parts[1],
+			URL:   gifURL,
+		})
+	}
+	return gifs
+}
+
+// isValidGiphyURL validates that a URL is an HTTPS GIPHY CDN URL.
+// The host must be giphy.com or a subdomain ending with .giphy.com.
+// Userinfo (e.g. user:pass@host) is rejected.
+func isValidGiphyURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	host := u.Host
+	if !strings.HasSuffix(host, ".giphy.com") && host != "giphy.com" {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	return true
+}
+
 // onMessage handles incoming IRC messages with deduplication.
 //
 // The bot's own messages are NOT filtered here — they are forwarded to the
@@ -220,6 +293,7 @@ func (cc *ChatClient) onMessage(msg twitch.PrivateMessage) {
 		Channel: msg.Channel,
 		Text:    msg.Message,
 		Emotes:  msg.Emotes,
+		GIFs:    parseGIFsTag(msg.Tags["gifs"]),
 		ID:      msg.ID,
 		Time:    msg.Time,
 	}

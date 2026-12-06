@@ -184,8 +184,15 @@ const chatHTML = `<!DOCTYPE html>
             object-fit: contain;
         }
 
-        /* Center gigantified emotes in the message bubble */
-        .chat-message:has(img.emote-gigantified) {
+        .chat-text img.gif-gigantified {
+            max-height: 4.5em;
+            max-width: 100%;
+            object-fit: contain;
+        }
+
+        /* Center gigantified emotes and GIFs in the message bubble */
+        .chat-message:has(img.emote-gigantified),
+        .chat-message:has(img.gif-gigantified) {
             text-align: center;
         }
 
@@ -297,9 +304,10 @@ const chatHTML = `<!DOCTYPE html>
                 return fragments || '';
             }
 
-            // Gigantified detection: single emote segment, render at ~3x size.
-            // Matches 7TV client behaviour: a message that is exactly one emote.
-            var isGigantified = fragments.length === 1 && fragments[0].type === 'emote';
+            // Gigantified detection: single emote or GIF segment renders at ~3x size.
+            // Matches 7TV client behaviour: a message that is exactly one emote/GIF.
+            var isGigantified = fragments.length === 1 &&
+                (fragments[0].type === 'emote' || fragments[0].type === 'gif');
 
             return fragments.map(function(fragment) {
                 if (fragment.type === 'emote') {
@@ -308,19 +316,31 @@ const chatHTML = `<!DOCTYPE html>
                         return '<img src="' + emote.url + '" alt="' + emote.name + '" title="' + emote.name + '" class="emote-gigantified" style="height: 4.5em; vertical-align: middle; margin: 0 2px;">';
                     }
                     return '<img src="' + emote.url + '" alt="' + emote.name + '" title="' + emote.name + '" style="height: 1.5em; vertical-align: middle; margin: 0 2px;">';
+                } else if (fragment.type === 'gif') {
+                    const gif = fragment.content;
+                    const title = gif.title || 'GIF';
+                    if (isGigantified) {
+                        return '<img src="' + gif.url + '" alt="' + escapeHtml(title) + '" class="gif-gigantified" style="max-height: 4.5em; max-width: 100%; object-fit: contain; vertical-align: middle; margin: 0 2px;" loading="lazy">';
+                    }
+                    return '<img src="' + gif.url + '" alt="' + escapeHtml(title) + '" style="max-height: 1.5em; max-width: 100%; object-fit: contain; vertical-align: middle; margin: 0 2px;" loading="lazy">';
                 } else {
-                    return fragment.content.replace(/[&<>"']/g, function(match) {
-                        const escapes = {
-                            '&': '&amp;',
-                            '<': '&lt;',
-                            '>': '&gt;',
-                            '"': '&quot;',
-                            "'": '&#x27;'
-                        };
-                        return escapes[match];
-                    });
+                    return escapeHtml(fragment.content);
                 }
             }).join(' ');
+        }
+
+        function escapeHtml(text) {
+            if (typeof text !== 'string') return '';
+            return text.replace(/[&<>"']/g, function(match) {
+                const escapes = {
+                    '&': '&amp;',
+                    '<': '&lt;',
+                    '>': '&gt;',
+                    '"': '&quot;',
+                    "'": '&#x27;'
+                };
+                return escapes[match];
+            });
         }
 
         // --- Entrance sound audio queue ---
@@ -506,6 +526,8 @@ const chatHTML = `<!DOCTYPE html>
                 document.querySelectorAll('.chat-text img').forEach(function(img) {
                     if (img.classList.contains('emote-gigantified')) {
                         img.style.height = '4.5em';
+                    } else if (img.classList.contains('gif-gigantified')) {
+                        img.style.maxHeight = '4.5em';
                     } else {
                         img.style.height = '1.5em';
                     }

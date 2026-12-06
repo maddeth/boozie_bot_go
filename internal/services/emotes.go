@@ -160,18 +160,22 @@ func (s *EmoteService) ParseMessage(message string) []MessageSegment {
 // [start,end] character positions in the message. This covers all Twitch
 // emotes the sender has access to (sub emotes from other channels, turbo,
 // prime, etc.) — not just the broadcaster's own emotes.
-func (s *EmoteService) ParseMessageWithIRC(message string, ircEmotes []IRCEmote) []MessageSegment {
-	// If no IRC emotes, fall back to the cache-only parser.
-	if len(ircEmotes) == 0 {
+func (s *EmoteService) ParseMessageWithIRC(message string, ircEmotes []IRCEmote, ircGIFs []IRCGIF) []MessageSegment {
+	// If no IRC emotes and no GIFs, fall back to the cache-only parser.
+	if len(ircEmotes) == 0 && len(ircGIFs) == 0 {
 		return s.ParseMessage(message)
 	}
 
-	// Build a sorted list of emote ranges from the IRC tag.
-	type emoteRange struct {
+	// Build a sorted list of ranges from IRC emote tags and GIF tags.
+	// Both use character positions in the message text; we merge them
+	// and process in order, so GIFs and emotes interleave correctly.
+	type segmentRange struct {
 		start, end int
-		emote      Emote
+		// Exactly one of emote/gif is set.
+		emote Emote
+		gif   *GIFContent
 	}
-	var ranges []emoteRange
+	var ranges []segmentRange
 
 	for _, ie := range ircEmotes {
 		// Construct the Twitch emote URL. Use animated format if the emote is
@@ -200,8 +204,18 @@ func (s *EmoteService) ParseMessageWithIRC(message string, ircEmotes []IRCEmote)
 		}
 
 		for _, pos := range ie.Positions {
-			ranges = append(ranges, emoteRange{start: pos.Start, end: pos.End, emote: emote})
+			ranges = append(ranges, segmentRange{start: pos.Start, end: pos.End, emote: emote})
 		}
+	}
+
+	// Add GIF ranges from the IRC "gifs" tag.
+	for _, ig := range ircGIFs {
+		gif := &GIFContent{
+			Title: "", // set below using the actual message text
+			URL:   ig.URL,
+			ID:    ig.ID,
+		}
+		ranges = append(ranges, segmentRange{start: ig.Start, end: ig.End, gif: gif})
 	}
 
 	// Sort ranges by start position (simple insertion sort — N is tiny).
@@ -213,27 +227,35 @@ func (s *EmoteService) ParseMessageWithIRC(message string, ircEmotes []IRCEmote)
 		}
 	}
 
-	// Build segments: walk through the message, emitting Twitch emote segments
+	runes := []rune(message)
+
+	// Build segments: walk through the message, emitting emote/GIF segments
 	// for IRC-tagged ranges and doing cache-based word matching for text between.
 	var segments []MessageSegment
 	prevEnd := 0 // rune offset of the last consumed character (exclusive)
 
-	runes := []rune(message)
-
 	for _, r := range ranges {
-		// Text before this emote range.
+		// Text before this range.
 		if r.start > prevEnd {
 			textBefore := string(runes[prevEnd:r.start])
 			segments = append(segments, s.parseTextWords(textBefore)...)
 		}
 
-		// The emote itself.
-		segments = append(segments, MessageSegment{Type: "emote", Content: r.emote})
+		if r.gif != nil {
+			// GIF segment: extract the title text from the message for alt text.
+			if r.end < len(runes) {
+				r.gif.Title = string(runes[r.start : r.end+1])
+			}
+			segments = append(segments, MessageSegment{Type: "gif", Content: *r.gif})
+		} else {
+			// Emote segment.
+			segments = append(segments, MessageSegment{Type: "emote", Content: r.emote})
+		}
 
 		prevEnd = r.end + 1 // end is inclusive
 	}
 
-	// Remaining text after the last emote.
+	// Remaining text after the last range.
 	if prevEnd < len(runes) {
 		textAfter := string(runes[prevEnd:])
 		segments = append(segments, s.parseTextWords(textAfter)...)
@@ -283,6 +305,22 @@ type IRCEmote struct {
 type IRCEmotePosition struct {
 	Start int
 	End   int
+}
+
+// IRCGIF represents a single GIF from the Twitch IRC "gifs" tag, passed to
+// ParseMessageWithIRC for inclusion in the segment stream.
+type IRCGIF struct {
+	Start int
+	End   int
+	ID    string
+	URL   string
+}
+
+// GIFContent is the Content payload of a "gif" MessageSegment.
+type GIFContent struct {
+	Title string `json:"title"` // the bracketed GIF title text from the message
+	URL   string `json:"url"`   // full GIPHY CDN URL (use as-is)
+	ID    string `json:"id"`    // GIPHY media ID
 }
 
 // --- Twitch emotes ---

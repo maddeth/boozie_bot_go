@@ -133,7 +133,7 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 		// Use IRC emote tag positions for Twitch emotes (covers shared emotes
 		// from other channels that the bot's cache doesn't have), then fall
 		// back to cache matching for BTTV/7TV emotes in remaining text.
-		if len(msg.Emotes) > 0 {
+		if len(msg.Emotes) > 0 || len(msg.GIFs) > 0 {
 			ircEmotes := make([]services.IRCEmote, len(msg.Emotes))
 			for i, e := range msg.Emotes {
 				positions := make([]services.IRCEmotePosition, len(e.Positions))
@@ -146,7 +146,16 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 					Positions: positions,
 				}
 			}
-			parsedMessage = b.emotes.ParseMessageWithIRC(msg.Text, ircEmotes)
+			ircGIFs := make([]services.IRCGIF, len(msg.GIFs))
+			for i, g := range msg.GIFs {
+				ircGIFs[i] = services.IRCGIF{
+					Start: g.Start,
+					End:   g.End,
+					ID:    g.ID,
+					URL:   g.URL,
+				}
+			}
+			parsedMessage = b.emotes.ParseMessageWithIRC(msg.Text, ircEmotes, ircGIFs)
 		} else {
 			parsedMessage = b.emotes.ParseMessage(msg.Text)
 		}
@@ -181,6 +190,13 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 	// Check for auto-shoutout
 	if msg.User.ID != "" && b.shoutouts.ShouldAutoShoutout(msg.User.ID) {
 		b.handleAutoShoutout(ctx, msg)
+	}
+
+	// GIF Keyboard messages are not user-typed text (the text is a GIF title
+	// in brackets). Skip command routing — the user didn't type any command.
+	// Entrance sound, user creation, and auto-shoutout have already run above.
+	if len(msg.GIFs) > 0 {
+		return
 	}
 
 	// Skip command processing for the bot's own messages to avoid
