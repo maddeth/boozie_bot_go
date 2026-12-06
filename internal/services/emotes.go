@@ -14,10 +14,12 @@ import (
 
 // Emote represents a single emote from any provider.
 type Emote struct {
-	Name     string `json:"name"`
-	ID       string `json:"id"`
-	URL      string `json:"url"`
-	Provider string `json:"provider"`
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	URL       string `json:"url"`       // primary URL (animated if available, else static)
+	StaticURL string `json:"staticUrl"` // always-static fallback URL
+	Provider  string `json:"provider"`
+	Animated  bool   `json:"animated"`  // whether this emote has an animated version
 }
 
 // EmoteService fetches and caches emotes from Twitch, BTTV, and 7TV.
@@ -149,10 +151,138 @@ func (s *EmoteService) ParseMessage(message string) []MessageSegment {
 	return segments
 }
 
+// ParseMessageWithIRC splits a message into emote and text segments, using
+// IRC emote tag positions for Twitch emotes and falling back to cache matching
+// for BTTV/7TV emotes in the remaining text.
+//
+// ircEmotes comes from the Twitch IRC PRIVMSG emotes tag (e.g.
+// "25:0-4,1902:6-13"). Each entry has an emote ID and one or more
+// [start,end] character positions in the message. This covers all Twitch
+// emotes the sender has access to (sub emotes from other channels, turbo,
+// prime, etc.) — not just the broadcaster's own emotes.
+func (s *EmoteService) ParseMessageWithIRC(message string, ircEmotes []IRCEmote) []MessageSegment {
+	// If no IRC emotes, fall back to the cache-only parser.
+	if len(ircEmotes) == 0 {
+		return s.ParseMessage(message)
+	}
+
+	// Build a sorted list of emote ranges from the IRC tag.
+	type emoteRange struct {
+		start, end int
+		emote      Emote
+	}
+	var ranges []emoteRange
+
+	for _, ie := range ircEmotes {
+		// Construct the Twitch emote URL. Use animated format if the emote is
+		// in our cache and marked animated; otherwise use default which
+		// auto-negotiates to GIF for animated emotes and PNG for static.
+		url := fmt.Sprintf("https://static-cdn.jtvnw.net/emoticons/v2/%s/default/dark/2.0", ie.ID)
+		staticURL := fmt.Sprintf("https://static-cdn.jtvnw.net/emoticons/v2/%s/static/dark/2.0", ie.ID)
+		animated := false
+
+		// Check if we have this emote in our cache with animated info.
+		if cached, ok := s.GetEmoteByName(ie.Name); ok {
+			if cached.Animated {
+				url = cached.URL
+				staticURL = cached.StaticURL
+				animated = true
+			}
+		}
+
+		emote := Emote{
+			Name:      ie.Name,
+			ID:        ie.ID,
+			URL:       url,
+			StaticURL: staticURL,
+			Provider:  "twitch",
+			Animated:  animated,
+		}
+
+		for _, pos := range ie.Positions {
+			ranges = append(ranges, emoteRange{start: pos.Start, end: pos.End, emote: emote})
+		}
+	}
+
+	// Sort ranges by start position (simple insertion sort — N is tiny).
+	for i := 0; i < len(ranges); i++ {
+		for j := i + 1; j < len(ranges); j++ {
+			if ranges[j].start < ranges[i].start {
+				ranges[i], ranges[j] = ranges[j], ranges[i]
+			}
+		}
+	}
+
+	// Build segments: walk through the message, emitting Twitch emote segments
+	// for IRC-tagged ranges and doing cache-based word matching for text between.
+	var segments []MessageSegment
+	prevEnd := 0 // rune offset of the last consumed character (exclusive)
+
+	runes := []rune(message)
+
+	for _, r := range ranges {
+		// Text before this emote range.
+		if r.start > prevEnd {
+			textBefore := string(runes[prevEnd:r.start])
+			segments = append(segments, s.parseTextWords(textBefore)...)
+		}
+
+		// The emote itself.
+		segments = append(segments, MessageSegment{Type: "emote", Content: r.emote})
+
+		prevEnd = r.end + 1 // end is inclusive
+	}
+
+	// Remaining text after the last emote.
+	if prevEnd < len(runes) {
+		textAfter := string(runes[prevEnd:])
+		segments = append(segments, s.parseTextWords(textAfter)...)
+	}
+
+	return segments
+}
+
+// parseTextWords splits a text fragment into words and matches each against
+// the emote cache (for BTTV/7TV emotes). Non-matching words become text segments.
+func (s *EmoteService) parseTextWords(text string) []MessageSegment {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var segments []MessageSegment
+	for _, word := range words {
+		if emote, ok := s.emotesMap[word]; ok {
+			segments = append(segments, MessageSegment{Type: "emote", Content: emote})
+		} else {
+			segments = append(segments, MessageSegment{Type: "text", Content: word})
+		}
+	}
+	return segments
+}
+
 // MessageSegment represents either a text word or an emote in a parsed message.
 type MessageSegment struct {
 	Type    string `json:"type"`
 	Content any    `json:"content"`
+}
+
+// IRCEmote represents a Twitch IRC emote tag entry with its character positions.
+// The bot converts from go-twitch-irc's Emote type to this to avoid an import cycle
+// (services cannot import twitch because twitch imports services).
+type IRCEmote struct {
+	ID        string
+	Name      string
+	Positions []IRCEmotePosition
+}
+
+// IRCEmotePosition is a [start, end] character range (inclusive) in the original message.
+type IRCEmotePosition struct {
+	Start int
+	End   int
 }
 
 // --- Twitch emotes ---
