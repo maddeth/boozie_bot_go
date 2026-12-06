@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// EntranceClip represents a user's active entrance sound clip.
+// EntranceClip represents one of a user's entrance sound clips.
 type EntranceClip struct {
 	ID            int    `json:"id"`
 	TwitchUserID  string `json:"twitchUserId"`
@@ -72,26 +72,43 @@ func (s *EntranceSoundService) PurchaseUnlock(ctx context.Context, twitchUserID,
 	return nil
 }
 
-// GetClip returns the user's active clip, or nil if none set.
-func (s *EntranceSoundService) GetClip(ctx context.Context, twitchUserID string) (*EntranceClip, error) {
-	var c EntranceClip
-	err := s.db.QueryRow(ctx,
+// GetClips returns all of the user's clips, or empty slice if none.
+func (s *EntranceSoundService) GetClips(ctx context.Context, twitchUserID string) ([]EntranceClip, error) {
+	rows, err := s.db.Query(ctx,
 		`SELECT id, twitch_user_id, username, clip_url, duration_ms
-		 FROM entrance_sound_clips WHERE twitch_user_id = $1`,
+		 FROM entrance_sound_clips WHERE twitch_user_id = $1 ORDER BY id`,
 		twitchUserID,
-	).Scan(&c.ID, &c.TwitchUserID, &c.Username, &c.ClipURL, &c.DurationMs)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	)
 	if err != nil {
 		return nil, err
 	}
-	return &c, nil
+	defer rows.Close()
+
+	var clips []EntranceClip
+	for rows.Next() {
+		var c EntranceClip
+		if err := rows.Scan(&c.ID, &c.TwitchUserID, &c.Username, &c.ClipURL, &c.DurationMs); err != nil {
+			return nil, err
+		}
+		clips = append(clips, c)
+	}
+	return clips, rows.Err()
 }
 
-// SetClip sets the user's clip URL. Validates URL scheme and duration.
-func (s *EntranceSoundService) SetClip(ctx context.Context, twitchUserID, username, clipURL string, durationMs int) (*EntranceClip, error) {
-	// Validate URL scheme
+// GetRandomClip returns a random clip from the user's collection, or nil if none.
+func (s *EntranceSoundService) GetRandomClip(ctx context.Context, twitchUserID string) (*EntranceClip, error) {
+	clips, err := s.GetClips(ctx, twitchUserID)
+	if err != nil {
+		return nil, err
+	}
+	if len(clips) == 0 {
+		return nil, nil
+	}
+	return &clips[rand.Intn(len(clips))], nil
+}
+
+// AddClip adds a new clip for the user. Validates URL scheme and duration.
+func (s *EntranceSoundService) AddClip(ctx context.Context, twitchUserID, username, clipURL string, durationMs int) (*EntranceClip, error) {
 	if !strings.HasPrefix(clipURL, "https://") {
 		return nil, fmt.Errorf("clip URL must be HTTPS")
 	}
@@ -103,23 +120,17 @@ func (s *EntranceSoundService) SetClip(ctx context.Context, twitchUserID, userna
 	err := s.db.QueryRow(ctx,
 		`INSERT INTO entrance_sound_clips (twitch_user_id, username, clip_url, duration_ms)
 		 VALUES ($1, $2, $3, $4)
-		 ON CONFLICT (twitch_user_id) DO UPDATE SET
-		   username = EXCLUDED.username,
-		   clip_url = EXCLUDED.clip_url,
-		   duration_ms = EXCLUDED.duration_ms,
-		   updated_at = NOW()
 		 RETURNING id, twitch_user_id, username, clip_url, duration_ms`,
 		twitchUserID, username, clipURL, durationMs,
 	).Scan(&c.ID, &c.TwitchUserID, &c.Username, &c.ClipURL, &c.DurationMs)
 	if err != nil {
-		return nil, fmt.Errorf("upserting clip: %w", err)
+		return nil, fmt.Errorf("adding clip: %w", err)
 	}
-	slog.Info("entrance sound clip set", "user", username, "url", clipURL, "durationMs", durationMs)
+	slog.Info("entrance sound clip added", "user", username, "url", clipURL, "durationMs", durationMs)
 	return &c, nil
 }
 
 // IsClipUrlTaken reports whether another user has already claimed this clip URL.
-// This prevents duplicate entrance sounds.
 func (s *EntranceSoundService) IsClipUrlTaken(ctx context.Context, twitchUserID, clipURL string) (bool, error) {
 	var existingUserID string
 	err := s.db.QueryRow(ctx,
@@ -128,17 +139,16 @@ func (s *EntranceSoundService) IsClipUrlTaken(ctx context.Context, twitchUserID,
 		clipURL, twitchUserID,
 	).Scan(&existingUserID)
 	if err != nil {
-		// pgx.ErrNoRows means no duplicate — that's good
 		return false, nil
 	}
 	return true, nil
 }
 
-// ClearClip deletes the user's clip from the database.
-func (s *EntranceSoundService) ClearClip(ctx context.Context, twitchUserID string) error {
+// RemoveClip deletes a specific clip by ID. Verifies ownership.
+func (s *EntranceSoundService) RemoveClip(ctx context.Context, twitchUserID string, clipID int) error {
 	_, err := s.db.Exec(ctx,
-		`DELETE FROM entrance_sound_clips WHERE twitch_user_id = $1`,
-		twitchUserID,
+		`DELETE FROM entrance_sound_clips WHERE id = $1 AND twitch_user_id = $2`,
+		clipID, twitchUserID,
 	)
 	return err
 }

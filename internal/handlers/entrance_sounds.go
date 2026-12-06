@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -55,22 +56,25 @@ func (h *EntranceSoundHandler) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var clip map[string]any
+	var clips []map[string]any
 	if unlocked {
-		c, err := h.svc.GetClip(r.Context(), *user.TwitchUserID)
+		cs, err := h.svc.GetClips(r.Context(), *user.TwitchUserID)
 		if err != nil {
-			slog.Error("failed to get entrance sound clip", "error", err)
-		} else if c != nil {
-			clip = map[string]any{
-				"clipUrl":    c.ClipURL,
-				"durationMs": c.DurationMs,
+			slog.Error("failed to get entrance sound clips", "error", err)
+		} else {
+			for _, c := range cs {
+				clips = append(clips, map[string]any{
+					"id":         c.ID,
+					"clipUrl":    c.ClipURL,
+					"durationMs": c.DurationMs,
+				})
 			}
 		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"unlocked":       unlocked,
-		"clip":           clip,
+		"clips":          clips,
 		"maxDurationSec": h.svc.MaxDurationMs() / 1000,
 	})
 }
@@ -128,20 +132,21 @@ func (h *EntranceSoundHandler) setClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clip, err := h.svc.SetClip(r.Context(), *user.TwitchUserID, user.Username, body.ClipURL, body.DurationMs)
+	clip, err := h.svc.AddClip(r.Context(), *user.TwitchUserID, user.Username, body.ClipURL, body.DurationMs)
 	if err != nil {
-		logAndError(w, "Failed to set clip", err)
+		logAndError(w, "Failed to add clip", err)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"id":         clip.ID,
 		"clipUrl":    clip.ClipURL,
 		"durationMs": clip.DurationMs,
-		"message":    "Clip set successfully",
+		"message":    "Sound added!",
 	})
 }
 
-// deleteClip clears the user's entrance sound clip.
+// deleteClip removes a specific clip by ID.
 func (h *EntranceSoundHandler) deleteClip(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
 	if claims == nil {
@@ -155,12 +160,26 @@ func (h *EntranceSoundHandler) deleteClip(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := h.svc.ClearClip(r.Context(), *user.TwitchUserID); err != nil {
-		logAndError(w, "Failed to clear clip", err)
+	// Clip ID from query param: DELETE /api/entrance-sound/clip?id=123
+	clipIDStr := r.URL.Query().Get("id")
+	if clipIDStr == "" {
+		writeError(w, http.StatusBadRequest, "Clip 'id' query parameter is required")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"message": "Clip cleared"})
+	clipID := 0
+	fmt.Sscanf(clipIDStr, "%d", &clipID)
+	if clipID == 0 {
+		writeError(w, http.StatusBadRequest, "Invalid clip id")
+		return
+	}
+
+	if err := h.svc.RemoveClip(r.Context(), *user.TwitchUserID, clipID); err != nil {
+		logAndError(w, "Failed to remove clip", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Sound removed"})
 }
 
 

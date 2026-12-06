@@ -117,8 +117,8 @@ func (b *Bot) maybeTriggerEntranceSound(ctx context.Context, msg *twitch.ChatMes
 		return
 	}
 
-	// Get their clip
-	clip, err := b.entranceSoundSvc.GetClip(ctx, msg.User.ID)
+	// Get a random clip from their collection
+	clip, err := b.entranceSoundSvc.GetRandomClip(ctx, msg.User.ID)
 	if err != nil || clip == nil {
 		return
 	}
@@ -131,7 +131,7 @@ func (b *Bot) maybeTriggerEntranceSound(ctx context.Context, msg *twitch.ChatMes
 		"duration": clip.DurationMs,
 	})
 
-	slog.Info("entrance sound triggered", "user", msg.User.Name, "clip", clip.ClipURL)
+	slog.Info("entrance sound triggered", "user", msg.User.Name, "clip", clip.ClipURL, "clipId", clip.ID)
 }
 
 // ResetEntranceSounds clears the per-stream entrance sound trigger tracking.
