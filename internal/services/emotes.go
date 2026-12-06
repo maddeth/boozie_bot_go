@@ -14,10 +14,12 @@ import (
 
 // Emote represents a single emote from any provider.
 type Emote struct {
-	Name     string `json:"name"`
-	ID       string `json:"id"`
-	URL      string `json:"url"`
-	Provider string `json:"provider"`
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	URL       string `json:"url"`       // primary URL (animated if available, else static)
+	StaticURL string `json:"staticUrl"` // always-static fallback URL
+	Provider  string `json:"provider"`
+	Animated  bool   `json:"animated"`  // whether this emote has an animated version
 }
 
 // EmoteService fetches and caches emotes from Twitch, BTTV, and 7TV.
@@ -172,17 +174,21 @@ func (s *EmoteService) fetchTwitchEmotes(ctx context.Context) ([]Emote, error) {
 	} else {
 		var resp struct {
 			Data []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				ID     string   `json:"id"`
+				Name   string   `json:"name"`
+				Format []string `json:"format"`
 			} `json:"data"`
 		}
 		if json.Unmarshal(globalBody, &resp) == nil {
 			for _, e := range resp.Data {
+				animated := containsString(e.Format, "animated")
 				emotes = append(emotes, Emote{
-					Name:     e.Name,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://static-cdn.jtvnw.net/emoticons/v2/%s/default/dark/2.0", e.ID),
-					Provider: "twitch",
+					Name:      e.Name,
+					ID:        e.ID,
+					URL:       twitchEmoteURL(e.ID, animated),
+					StaticURL: twitchEmoteURL(e.ID, false),
+					Provider:  "twitch",
+					Animated:  animated,
 				})
 			}
 			slog.Info("loaded Twitch global emotes", "count", len(resp.Data))
@@ -197,17 +203,21 @@ func (s *EmoteService) fetchTwitchEmotes(ctx context.Context) ([]Emote, error) {
 	} else {
 		var resp struct {
 			Data []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				ID     string   `json:"id"`
+				Name   string   `json:"name"`
+				Format []string `json:"format"`
 			} `json:"data"`
 		}
 		if json.Unmarshal(channelBody, &resp) == nil {
 			for _, e := range resp.Data {
+				animated := containsString(e.Format, "animated")
 				emotes = append(emotes, Emote{
-					Name:     e.Name,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://static-cdn.jtvnw.net/emoticons/v2/%s/default/dark/2.0", e.ID),
-					Provider: "twitch",
+					Name:      e.Name,
+					ID:        e.ID,
+					URL:       twitchEmoteURL(e.ID, animated),
+					StaticURL: twitchEmoteURL(e.ID, false),
+					Provider:  "twitch",
+					Animated:  animated,
 				})
 			}
 			slog.Info("loaded Twitch channel emotes", "count", len(resp.Data))
@@ -249,16 +259,19 @@ func (s *EmoteService) fetchBTTVEmotes(ctx context.Context) ([]Emote, error) {
 		slog.Error("error fetching global BTTV emotes", "error", err)
 	} else {
 		var data []struct {
-			ID   string `json:"id"`
-			Code string `json:"code"`
+			ID       string `json:"id"`
+			Code     string `json:"code"`
+			Animated bool   `json:"animated"`
 		}
 		if json.Unmarshal(globalBody, &data) == nil {
 			for _, e := range data {
 				emotes = append(emotes, Emote{
-					Name:     e.Code,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://cdn.betterttv.net/emote/%s/2x", e.ID),
-					Provider: "bttv",
+					Name:      e.Code,
+					ID:        e.ID,
+					URL:       bttvEmoteURL(e.ID, e.Animated),
+					StaticURL: bttvEmoteURL(e.ID, false),
+					Provider:  "bttv",
+					Animated:  e.Animated,
 				})
 			}
 			slog.Info("loaded BTTV global emotes", "count", len(data))
@@ -273,31 +286,37 @@ func (s *EmoteService) fetchBTTVEmotes(ctx context.Context) ([]Emote, error) {
 	} else {
 		var resp struct {
 			ChannelEmotes []struct {
-				ID   string `json:"id"`
-				Code string `json:"code"`
+				ID       string `json:"id"`
+				Code     string `json:"code"`
+				Animated bool   `json:"animated"`
 			} `json:"channelEmotes"`
 			SharedEmotes []struct {
-				ID   string `json:"id"`
-				Code string `json:"code"`
+				ID       string `json:"id"`
+				Code     string `json:"code"`
+				Animated bool   `json:"animated"`
 			} `json:"sharedEmotes"`
 		}
 		if json.Unmarshal(channelBody, &resp) == nil {
 			channelCount := 0
 			for _, e := range resp.ChannelEmotes {
 				emotes = append(emotes, Emote{
-					Name:     e.Code,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://cdn.betterttv.net/emote/%s/2x", e.ID),
-					Provider: "bttv",
+					Name:      e.Code,
+					ID:        e.ID,
+					URL:       bttvEmoteURL(e.ID, e.Animated),
+					StaticURL: bttvEmoteURL(e.ID, false),
+					Provider:  "bttv",
+					Animated:  e.Animated,
 				})
 				channelCount++
 			}
 			for _, e := range resp.SharedEmotes {
 				emotes = append(emotes, Emote{
-					Name:     e.Code,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://cdn.betterttv.net/emote/%s/2x", e.ID),
-					Provider: "bttv",
+					Name:      e.Code,
+					ID:        e.ID,
+					URL:       bttvEmoteURL(e.ID, e.Animated),
+					StaticURL: bttvEmoteURL(e.ID, false),
+					Provider:  "bttv",
+					Animated:  e.Animated,
 				})
 				channelCount++
 			}
@@ -322,15 +341,21 @@ func (s *EmoteService) fetch7TVEmotes(ctx context.Context) ([]Emote, error) {
 			Emotes []struct {
 				ID   string `json:"id"`
 				Name string `json:"name"`
+				Data struct {
+					Animated bool `json:"animated"`
+				} `json:"data"`
 			} `json:"emotes"`
 		}
 		if json.Unmarshal(globalBody, &resp) == nil {
 			for _, e := range resp.Emotes {
+				url, staticURL := sevenTVEmoteURL(e.ID, e.Data.Animated)
 				emotes = append(emotes, Emote{
-					Name:     e.Name,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://cdn.7tv.app/emote/%s/2x.webp", e.ID),
-					Provider: "7tv",
+					Name:      e.Name,
+					ID:        e.ID,
+					URL:       url,
+					StaticURL: staticURL,
+					Provider:  "7tv",
+					Animated:  e.Data.Animated,
 				})
 			}
 			slog.Info("loaded 7TV global emotes", "count", len(resp.Emotes))
@@ -348,16 +373,22 @@ func (s *EmoteService) fetch7TVEmotes(ctx context.Context) ([]Emote, error) {
 				Emotes []struct {
 					ID   string `json:"id"`
 					Name string `json:"name"`
+					Data struct {
+						Animated bool `json:"animated"`
+					} `json:"data"`
 				} `json:"emotes"`
 			} `json:"emote_set"`
 		}
 		if json.Unmarshal(channelBody, &resp) == nil {
 			for _, e := range resp.EmoteSet.Emotes {
+				url, staticURL := sevenTVEmoteURL(e.ID, e.Data.Animated)
 				emotes = append(emotes, Emote{
-					Name:     e.Name,
-					ID:       e.ID,
-					URL:      fmt.Sprintf("https://cdn.7tv.app/emote/%s/2x.webp", e.ID),
-					Provider: "7tv",
+					Name:      e.Name,
+					ID:        e.ID,
+					URL:       url,
+					StaticURL: staticURL,
+					Provider:  "7tv",
+					Animated:  e.Data.Animated,
 				})
 			}
 			slog.Info("loaded 7TV channel emotes", "count", len(resp.EmoteSet.Emotes))
@@ -365,6 +396,50 @@ func (s *EmoteService) fetch7TVEmotes(ctx context.Context) ([]Emote, error) {
 	}
 
 	return emotes, nil
+}
+
+// --- Emote URL helpers ---
+
+// twitchEmoteURL constructs a Twitch CDN emote URL with explicit format.
+// Use animated=true for the animated GIF variant, false for static PNG.
+func twitchEmoteURL(id string, animated bool) string {
+	format := "static"
+	if animated {
+		format = "animated"
+	}
+	return fmt.Sprintf("https://static-cdn.jtvnw.net/emoticons/v2/%s/%s/dark/2.0", id, format)
+}
+
+// bttvEmoteURL constructs a BTTV CDN emote URL.
+// Animated emotes use .gif extension; static use the extensionless URL (auto-negotiates to PNG).
+func bttvEmoteURL(id string, animated bool) string {
+	if animated {
+		return fmt.Sprintf("https://cdn.betterttv.net/emote/%s/2x.gif", id)
+	}
+	return fmt.Sprintf("https://cdn.betterttv.net/emote/%s/2x", id)
+}
+
+// sevenTVEmoteURL returns the primary and static URLs for a 7TV emote.
+// Animated emotes use 2x.webp (animated WEBP); static fallback uses 2x_static.webp.
+// For non-animated emotes, both URLs are the same (2x.webp is already static).
+func sevenTVEmoteURL(id string, animated bool) (url, staticURL string) {
+	url = fmt.Sprintf("https://cdn.7tv.app/emote/%s/2x.webp", id)
+	if animated {
+		staticURL = fmt.Sprintf("https://cdn.7tv.app/emote/%s/2x_static.webp", id)
+	} else {
+		staticURL = url
+	}
+	return url, staticURL
+}
+
+// containsString reports whether the slice contains the target string.
+func containsString(slice []string, target string) bool {
+	for _, s := range slice {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 // --- HTTP helper ---
