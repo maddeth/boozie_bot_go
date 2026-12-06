@@ -36,6 +36,7 @@ func (h *EntranceSoundHandler) Register(mux *http.ServeMux) {
 	// Moderator-only: list all users' clips and remove clips by user ID
 	mux.Handle("GET /api/entrance-sound/all", h.auth.AuthenticateToken(h.auth.RequireModeratorRole(http.HandlerFunc(h.listAllClips))))
 	mux.Handle("DELETE /api/entrance-sound/mod/clip", h.auth.AuthenticateToken(h.auth.RequireModeratorRole(http.HandlerFunc(h.modRemoveClip))))
+mux.Handle("POST /api/entrance-sound/buy-slot", h.auth.AuthenticateToken(http.HandlerFunc(h.buySlot)))
 }
 
 // status returns the user's unlock status and current clip.
