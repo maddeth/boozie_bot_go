@@ -43,8 +43,12 @@ type Bot struct {
 	shoutouts  *services.ShoutoutService
 	merge      *services.UserMergeService
 	alerts     *services.AlertService
-	emotes     *services.EmoteService
-	spotifySvc *services.SpotifyService // nil when Spotify is disabled
+	emotes           *services.EmoteService
+	spotifySvc       *services.SpotifyService // nil when Spotify is disabled
+	entranceSoundSvc *services.EntranceSoundService
+	entranceSoundCost int
+	streamState       *StreamState
+	entranceTriggered sync.Map
 
 	// chatters maps displayName/username -> twitchUserID for user resolution.
 	chatters sync.Map
@@ -77,6 +81,8 @@ func New(
 	alerts *services.AlertService,
 	emotes *services.EmoteService,
 	spotifySvc *services.SpotifyService,
+	entranceSoundSvc *services.EntranceSoundService,
+	streamState *StreamState,
 ) *Bot {
 	if ws == nil {
 		ws = NopBroadcaster{}
@@ -95,8 +101,10 @@ func New(
 		merge:          merge,
 		alerts:         alerts,
 		emotes:         emotes,
-		spotifySvc:     spotifySvc,
-		cmdPoints:      "!" + cfg.PointsName,
+		spotifySvc:       spotifySvc,
+		entranceSoundSvc: entranceSoundSvc,
+		streamState:       streamState,
+		cmdPoints:        "!" + cfg.PointsName,
 		cmdAddPoints:   "!add" + cfg.PointsName,
 		cmdTopPoints:   "!top" + cfg.PointsName,
 		cmdMergePoints: "!merge" + cfg.PointsName,
@@ -105,6 +113,9 @@ func New(
 		b.srUserCooldown = newCooldownMap()
 		b.srTrackCooldown = newCooldownMap()
 		b.songLog = newSongRequestLog()
+	}
+	if cfg.EntranceSound != nil {
+		b.entranceSoundCost = cfg.EntranceSound.Cost
 	}
 	return b
 }
@@ -164,6 +175,9 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 		b.chatters.Store(strings.ToLower(displayName), msg.User.ID)
 	}
 
+	// Entrance sound trigger (first message per stream after grace period)
+	b.maybeTriggerEntranceSound(ctx, msg)
+
 	// Check for auto-shoutout
 	if msg.User.ID != "" && b.shoutouts.ShouldAutoShoutout(msg.User.ID) {
 		b.handleAutoShoutout(ctx, msg)
@@ -220,6 +234,8 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 		b.cmdSong(ctx, msg)
 	case lowerText == "!songqueue" || lowerText == "!sq":
 		b.cmdSongQueue(ctx, msg)
+	case strings.HasPrefix(lowerText, "!buyentrance"):
+		b.cmdBuyEntrance(ctx, msg)
 	default:
 		// Fallthrough: check custom commands from database
 		b.cmdCustom(ctx, msg)
