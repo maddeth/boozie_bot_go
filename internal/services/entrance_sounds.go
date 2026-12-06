@@ -20,7 +20,7 @@ type EntranceClip struct {
 	DurationMs    int    `json:"durationMs"`
 }
 
-// EntranceSoundService manages entrance sound unlocks and clip URLs.
+// EntranceSoundService manages entrance sound slots and clips.
 type EntranceSoundService struct {
 	db       *pgxpool.Pool
 	maxDurMs int
@@ -40,36 +40,50 @@ func NewEntranceSoundService(db *pgxpool.Pool, maxDurationSec int) *EntranceSoun
 // MaxDurationMs returns the maximum allowed clip duration in milliseconds.
 func (s *EntranceSoundService) MaxDurationMs() int { return s.maxDurMs }
 
-// IsUnlocked reports whether the user has purchased the entrance sound unlock.
-func (s *EntranceSoundService) IsUnlocked(ctx context.Context, twitchUserID string) (bool, error) {
-	var exists bool
+// SlotCount returns the number of slots the user has purchased.
+func (s *EntranceSoundService) SlotCount(ctx context.Context, twitchUserID string) (int, error) {
+	var count int
 	err := s.db.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM entrance_sound_unlocks WHERE twitch_user_id = $1)`,
+		`SELECT COUNT(*) FROM entrance_sound_slots WHERE twitch_user_id = $1`,
 		twitchUserID,
-	).Scan(&exists)
-	return exists, err
+	).Scan(&count)
+	return count, err
 }
 
-// PurchaseUnlock inserts an unlock row. Caller is responsible for deducting eggs.
-var ErrAlreadyUnlocked = errors.New("entrance sounds already unlocked")
+// IsUnlocked reports whether the user has at least one slot (i.e. has unlocked the feature).
+func (s *EntranceSoundService) IsUnlocked(ctx context.Context, twitchUserID string) (bool, error) {
+	count, err := s.SlotCount(ctx, twitchUserID)
+	return count > 0, err
+}
 
-func (s *EntranceSoundService) PurchaseUnlock(ctx context.Context, twitchUserID, username string) error {
+// PurchaseSlot adds a new slot for the user. Caller handles egg deduction.
+// Returns the new slot count.
+func (s *EntranceSoundService) PurchaseSlot(ctx context.Context, twitchUserID, username string) (int, error) {
 	_, err := s.db.Exec(ctx,
-		`INSERT INTO entrance_sound_unlocks (twitch_user_id, username) VALUES ($1, $2)
-		 ON CONFLICT (twitch_user_id) DO NOTHING`,
+		`INSERT INTO entrance_sound_slots (twitch_user_id, username) VALUES ($1, $2)`,
 		twitchUserID, username,
 	)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	unlocked, err := s.IsUnlocked(ctx, twitchUserID)
+	return s.SlotCount(ctx, twitchUserID)
+}
+
+// AvailableSlots returns the number of unused slots (slots - clips).
+func (s *EntranceSoundService) AvailableSlots(ctx context.Context, twitchUserID string) (int, error) {
+	slots, err := s.SlotCount(ctx, twitchUserID)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !unlocked {
-		return fmt.Errorf("failed to insert unlock row")
+	clips, err := s.GetClips(ctx, twitchUserID)
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	available := slots - len(clips)
+	if available < 0 {
+		available = 0
+	}
+	return available, nil
 }
 
 // GetClips returns all of the user's clips, or empty slice if none.
@@ -107,7 +121,9 @@ func (s *EntranceSoundService) GetRandomClip(ctx context.Context, twitchUserID s
 	return &clips[rand.Intn(len(clips))], nil
 }
 
-// AddClip adds a new clip for the user. Validates URL scheme and duration.
+// AddClip adds a new clip for the user. Checks that a slot is available.
+var ErrNoAvailableSlot = errors.New("no available slots — buy more with !buyentrance")
+
 func (s *EntranceSoundService) AddClip(ctx context.Context, twitchUserID, username, clipURL string, durationMs int) (*EntranceClip, error) {
 	if !strings.HasPrefix(clipURL, "https://") {
 		return nil, fmt.Errorf("clip URL must be HTTPS")
@@ -116,8 +132,17 @@ func (s *EntranceSoundService) AddClip(ctx context.Context, twitchUserID, userna
 		durationMs = s.maxDurMs
 	}
 
+	// Check available slots
+	available, err := s.AvailableSlots(ctx, twitchUserID)
+	if err != nil {
+		return nil, fmt.Errorf("checking slots: %w", err)
+	}
+	if available <= 0 {
+		return nil, ErrNoAvailableSlot
+	}
+
 	var c EntranceClip
-	err := s.db.QueryRow(ctx,
+	err = s.db.QueryRow(ctx,
 		`INSERT INTO entrance_sound_clips (twitch_user_id, username, clip_url, duration_ms)
 		 VALUES ($1, $2, $3, $4)
 		 RETURNING id, twitch_user_id, username, clip_url, duration_ms`,

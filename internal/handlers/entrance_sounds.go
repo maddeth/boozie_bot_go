@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -72,8 +73,12 @@ func (h *EntranceSoundHandler) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Count slots
+	slots, _ := h.svc.SlotCount(r.Context(), *user.TwitchUserID)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"unlocked":       unlocked,
+		"slots":          slots,
 		"clips":          clips,
 		"maxDurationSec": h.svc.MaxDurationMs() / 1000,
 	})
@@ -134,6 +139,10 @@ func (h *EntranceSoundHandler) setClip(w http.ResponseWriter, r *http.Request) {
 
 	clip, err := h.svc.AddClip(r.Context(), *user.TwitchUserID, user.Username, body.ClipURL, body.DurationMs)
 	if err != nil {
+		if errors.Is(err, services.ErrNoAvailableSlot) {
+			writeError(w, http.StatusPaymentRequired, "No available slots! Use !buyentrance in chat to buy more.")
+			return
+		}
 		logAndError(w, "Failed to add clip", err)
 		return
 	}

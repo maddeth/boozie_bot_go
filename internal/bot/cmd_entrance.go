@@ -9,7 +9,8 @@ import (
 	"github.com/maddeth/boozie-bot/internal/twitch"
 )
 
-// cmdBuyEntrance handles !buyentrance — deducts eggs and unlocks entrance sounds.
+// cmdBuyEntrance handles !buyentrance — deducts eggs and adds one entrance sound slot.
+// Each purchase adds one slot. First purchase also unlocks the feature.
 func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 	if msg.User.ID == "" {
 		return
@@ -17,18 +18,6 @@ func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 
 	if b.entranceSoundSvc == nil {
 		b.sayf("%s entrance sounds are not configured on this channel", msg.User.DisplayName)
-		return
-	}
-
-	// Check if already unlocked
-	unlocked, err := b.entranceSoundSvc.IsUnlocked(ctx, msg.User.ID)
-	if err != nil {
-		slog.Error("failed to check entrance sound unlock", "error", err, "user", msg.User.Name)
-		b.sayf("%s - Something went wrong, try again later", msg.User.DisplayName)
-		return
-	}
-	if unlocked {
-		b.sayf("%s you already have entrance sounds unlocked! PogChamp", msg.User.DisplayName)
 		return
 	}
 
@@ -41,13 +30,21 @@ func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 	}
 
 	cost := b.entranceSoundCost
-	if eggs == nil || eggs.EggsAmount < cost {
-		have := 0
-		if eggs != nil {
-			have = eggs.EggsAmount
-		}
-		b.sayf("%s you need %d %s to unlock entrance sounds! You have %d %s %s",
+	have := 0
+	if eggs != nil {
+		have = eggs.EggsAmount
+	}
+	if have < cost {
+		b.sayf("%s you need %d %s to buy an entrance sound slot! You have %d %s %s",
 			msg.User.DisplayName, cost, b.cfg.PointsName, have, b.cfg.PointsName, b.cfg.PointsEmoji)
+		return
+	}
+
+	// Check current slot count
+	slots, err := b.entranceSoundSvc.SlotCount(ctx, msg.User.ID)
+	if err != nil {
+		slog.Error("failed to check entrance sound slots", "error", err, "user", msg.User.Name)
+		b.sayf("%s - Something went wrong, try again later", msg.User.DisplayName)
 		return
 	}
 
@@ -59,11 +56,12 @@ func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 		return
 	}
 
-	// Insert unlock row
-	if err := b.entranceSoundSvc.PurchaseUnlock(ctx, msg.User.ID, msg.User.Name); err != nil {
+	// Add slot
+	newSlotCount, err := b.entranceSoundSvc.PurchaseSlot(ctx, msg.User.ID, msg.User.Name)
+	if err != nil {
 		// Refund on failure
 		b.eggs.UpdateUserEggs(ctx, msg.User.ID, msg.User.Name, cost)
-		slog.Error("failed to create entrance sound unlock", "error", err, "user", msg.User.Name)
+		slog.Error("failed to add entrance sound slot", "error", err, "user", msg.User.Name)
 		b.sayf("%s - Something went wrong, your %s have been refunded", msg.User.DisplayName, b.cfg.PointsName)
 		return
 	}
@@ -73,10 +71,16 @@ func (b *Bot) cmdBuyEntrance(ctx context.Context, msg *twitch.ChatMessage) {
 		webAddress = "the website"
 	}
 
-	b.sayf("%s entrance sounds unlocked for %d %s! 🎵 Visit %s/entrance-sound to pick your sound!",
-		msg.User.DisplayName, cost, b.cfg.PointsName, webAddress)
+	if slots == 0 {
+		// First purchase — unlock + first slot
+		b.sayf("%s entrance sounds unlocked! 🎵 You have 1 slot. Visit %s/entrance-sound to pick your sound!",
+			msg.User.DisplayName, webAddress)
+	} else {
+		b.sayf("%s bought entrance sound slot #%d! 🎵 You now have %d slots total. Visit %s/entrance-sound to add sounds!",
+			msg.User.DisplayName, newSlotCount, newSlotCount, webAddress)
+	}
 
-	slog.Info("entrance sound unlocked", "user", msg.User.Name, "cost", cost)
+	slog.Info("entrance sound slot purchased", "user", msg.User.Name, "slotCount", newSlotCount, "cost", cost)
 }
 
 // maybeTriggerEntranceSound checks if this is the user's first message of the
