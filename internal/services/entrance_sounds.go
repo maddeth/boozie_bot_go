@@ -109,6 +109,28 @@ func (s *EntranceSoundService) GetClips(ctx context.Context, twitchUserID string
 	return clips, rows.Err()
 }
 
+// GetAllClips returns all clips across all users (for moderator management).
+func (s *EntranceSoundService) GetAllClips(ctx context.Context) ([]EntranceClip, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT id, twitch_user_id, username, clip_url, duration_ms
+		 FROM entrance_sound_clips ORDER BY username, id`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var clips []EntranceClip
+	for rows.Next() {
+		var c EntranceClip
+		if err := rows.Scan(&c.ID, &c.TwitchUserID, &c.Username, &c.ClipURL, &c.DurationMs); err != nil {
+			return nil, err
+		}
+		clips = append(clips, c)
+	}
+	return clips, rows.Err()
+}
+
 // GetRandomClip returns a random clip from the user's collection, or nil if none.
 func (s *EntranceSoundService) GetRandomClip(ctx context.Context, twitchUserID string) (*EntranceClip, error) {
 	clips, err := s.GetClips(ctx, twitchUserID)
@@ -176,4 +198,17 @@ func (s *EntranceSoundService) RemoveClip(ctx context.Context, twitchUserID stri
 		clipID, twitchUserID,
 	)
 	return err
+}
+
+// RemoveAllClipsByUserID removes ALL clips for a user (e.g. mod cleanup).
+// Does NOT remove purchased slots.
+func (s *EntranceSoundService) RemoveAllClipsByUserID(ctx context.Context, twitchUserID string) (int, error) {
+	tag, err := s.db.Exec(ctx,
+		`DELETE FROM entrance_sound_clips WHERE twitch_user_id = $1`,
+		twitchUserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }

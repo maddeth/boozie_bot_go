@@ -31,6 +31,10 @@ func (h *EntranceSoundHandler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/entrance-sound/search", h.auth.AuthenticateToken(http.HandlerFunc(h.searchMyinstants)))
 	mux.Handle("POST /api/entrance-sound/clip", h.auth.AuthenticateToken(http.HandlerFunc(h.setClip)))
 	mux.Handle("DELETE /api/entrance-sound/clip", h.auth.AuthenticateToken(http.HandlerFunc(h.deleteClip)))
+
+	// Moderator-only: list all users' clips and remove clips by user ID
+	mux.Handle("GET /api/entrance-sound/all", h.auth.AuthenticateToken(h.auth.RequireModeratorRole(http.HandlerFunc(h.listAllClips))))
+	mux.Handle("DELETE /api/entrance-sound/mod/clip", h.auth.AuthenticateToken(h.auth.RequireModeratorRole(http.HandlerFunc(h.modRemoveClip))))
 }
 
 // status returns the user's unlock status and current clip.
@@ -191,6 +195,65 @@ func (h *EntranceSoundHandler) deleteClip(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Sound removed"})
 }
 
+
+// listAllClips returns all users' clips for moderator management.
+func (h *EntranceSoundHandler) listAllClips(w http.ResponseWriter, r *http.Request) {
+	clips, err := h.svc.GetAllClips(r.Context())
+	if err != nil {
+		logAndError(w, "Failed to list all clips", err)
+		return
+	}
+
+	type clipEntry struct {
+		ID           int    `json:"id"`
+		TwitchUserID string `json:"twitchUserId"`
+		Username     string `json:"username"`
+		ClipURL      string `json:"clipUrl"`
+		DurationMs   int    `json:"durationMs"`
+	}
+
+	entries := make([]clipEntry, len(clips))
+	for i, c := range clips {
+		entries[i] = clipEntry{
+			ID:           c.ID,
+			TwitchUserID: c.TwitchUserID,
+			Username:     c.Username,
+			ClipURL:      c.ClipURL,
+			DurationMs:   c.DurationMs,
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"clips": entries,
+		"count": len(entries),
+	})
+}
+
+// modRemoveClip allows a moderator to remove all clips for a target user.
+// Does NOT remove the user's purchased slots.
+func (h *EntranceSoundHandler) modRemoveClip(w http.ResponseWriter, r *http.Request) {
+	targetUserID := r.URL.Query().Get("twitchUserId")
+	if targetUserID == "" {
+		writeError(w, http.StatusBadRequest, "twitchUserId query parameter is required")
+		return
+	}
+
+	removed, err := h.svc.RemoveAllClipsByUserID(r.Context(), targetUserID)
+	if err != nil {
+		logAndError(w, "Failed to remove clips", err)
+		return
+	}
+	if removed == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"message": "No clips found for this user", "removed": 0})
+		return
+	}
+
+	slog.Info("mod removed entrance sound clips", "targetUserId", targetUserID, "removed", removed)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": "Clips removed. Slots preserved.",
+		"removed":  removed,
+	})
+}
 
 // myinstantsMP3RE matches /media/sounds/*.mp3 paths in myinstants HTML.
 var myinstantsMP3RE = regexp.MustCompile(`/media/sounds/[^\s"'<>]+\.mp3`)
