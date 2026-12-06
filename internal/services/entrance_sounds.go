@@ -24,18 +24,26 @@ type EntranceClip struct {
 type EntranceSoundService struct {
 	db       *pgxpool.Pool
 	maxDurMs int
+	cost     int
 }
 
 // NewEntranceSoundService creates a new entrance sound service.
-func NewEntranceSoundService(db *pgxpool.Pool, maxDurationSec int) *EntranceSoundService {
+func NewEntranceSoundService(db *pgxpool.Pool, maxDurationSec, slotCost int) *EntranceSoundService {
 	if maxDurationSec <= 0 {
 		maxDurationSec = 7
+	}
+	if slotCost <= 0 {
+		slotCost = 2000
 	}
 	return &EntranceSoundService{
 		db:       db,
 		maxDurMs: maxDurationSec * 1000,
+		cost:     slotCost,
 	}
 }
+
+// SlotCost returns the egg cost per slot.
+func (s *EntranceSoundService) SlotCost() int { return s.cost }
 
 // MaxDurationMs returns the maximum allowed clip duration in milliseconds.
 func (s *EntranceSoundService) MaxDurationMs() int { return s.maxDurMs }

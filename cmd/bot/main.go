@@ -174,7 +174,7 @@ func main() {
 	var entranceSoundSvc *services.EntranceSoundService
 	var streamState *bot.StreamState
 	if cfg.EntranceSound != nil {
-		entranceSoundSvc = services.NewEntranceSoundService(db.Pool, cfg.EntranceSound.MaxDurationSec)
+		entranceSoundSvc = services.NewEntranceSoundService(db.Pool, cfg.EntranceSound.MaxDurationSec, cfg.EntranceSound.Cost)
 		gracePeriod := time.Duration(cfg.EntranceSound.GracePeriodMin) * time.Minute
 		streamState = bot.NewStreamState(gracePeriod)
 		slog.Info("entrance sounds enabled",
@@ -434,7 +434,7 @@ func main() {
 	handlers.NewStaticHandler(cfg.TTSDirectory).Register(mux)
 	handlers.NewSpotifyHandler(spotifyTokens, spotifySvc, authMW, spotifyEnabled).Register(mux)
 	if entranceSoundSvc != nil {
-		handlers.NewEntranceSoundHandler(entranceSoundSvc, userSvc, authMW).Register(mux)
+		handlers.NewEntranceSoundHandler(entranceSoundSvc, userSvc, eggSvc, authMW).Register(mux)
 	}
 
 	server := &http.Server{

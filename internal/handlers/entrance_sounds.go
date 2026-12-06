@@ -17,12 +17,13 @@ import (
 type EntranceSoundHandler struct {
 	svc   *services.EntranceSoundService
 	users *services.UserService
+	eggs  *services.EggService
 	auth  *auth.Middleware
 }
 
 // NewEntranceSoundHandler creates a new entrance sound handler.
-func NewEntranceSoundHandler(svc *services.EntranceSoundService, users *services.UserService, authMW *auth.Middleware) *EntranceSoundHandler {
-	return &EntranceSoundHandler{svc: svc, users: users, auth: authMW}
+func NewEntranceSoundHandler(svc *services.EntranceSoundService, users *services.UserService, eggs *services.EggService, authMW *auth.Middleware) *EntranceSoundHandler {
+	return &EntranceSoundHandler{svc: svc, users: users, eggs: eggs, auth: authMW}
 }
 
 // Register registers entrance sound routes on the given mux.
@@ -252,6 +253,70 @@ func (h *EntranceSoundHandler) modRemoveClip(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message": "Clips removed. Slots preserved.",
 		"removed":  removed,
+	})
+}
+
+// buySlot deducts eggs and adds an entrance sound slot for the authenticated user.
+func (h *EntranceSoundHandler) buySlot(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil {
+		writeError(w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
+
+	user, err := h.users.GetBySupabaseID(r.Context(), claims.Subject)
+	if err != nil || user == nil {
+		writeError(w, http.StatusNotFound, "User not found")
+		return
+	}
+	if user.TwitchUserID == nil {
+		writeError(w, http.StatusBadRequest, "No Twitch account linked")
+		return
+	}
+
+	cost := h.svc.SlotCost()
+
+	// Check eggs balance
+	eggData, err := h.eggs.GetUserEggs(r.Context(), *user.TwitchUserID)
+	if err != nil {
+		logAndError(w, "Failed to check eggs balance", err)
+		return
+	}
+	have := 0
+	if eggData != nil {
+		have = eggData.EggsAmount
+	}
+	if have < cost {
+		writeJSON(w, http.StatusPaymentRequired, map[string]any{
+			"error":   "Not enough eggs!",
+			"have":    have,
+			"cost":    cost,
+			"slots":   0,
+		})
+		return
+	}
+
+	// Deduct eggs
+	_, err = h.eggs.UpdateUserEggs(r.Context(), *user.TwitchUserID, user.Username, -cost)
+	if err != nil {
+		logAndError(w, "Failed to deduct eggs", err)
+		return
+	}
+
+	// Add slot
+	slotCount, err := h.svc.PurchaseSlot(r.Context(), *user.TwitchUserID, user.Username)
+	if err != nil {
+		// Refund
+		h.eggs.UpdateUserEggs(r.Context(), *user.TwitchUserID, user.Username, cost)
+		logAndError(w, "Failed to add slot", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": "Slot purchased!",
+		"slots":   slotCount,
+		"cost":    cost,
+		"eggs":    have - cost,
 	})
 }
 
