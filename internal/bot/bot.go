@@ -119,7 +119,26 @@ func (b *Bot) HandleMessage(msg *twitch.ChatMessage) {
 	// Bot outgoing messages are broadcast separately in say/sayf below.
 	var parsedMessage any = msg.Text
 	if b.emotes != nil {
-		parsedMessage = b.emotes.ParseMessage(msg.Text)
+		// Use IRC emote tag positions for Twitch emotes (covers shared emotes
+		// from other channels that the bot's cache doesn't have), then fall
+		// back to cache matching for BTTV/7TV emotes in remaining text.
+		if len(msg.Emotes) > 0 {
+			ircEmotes := make([]services.IRCEmote, len(msg.Emotes))
+			for i, e := range msg.Emotes {
+				positions := make([]services.IRCEmotePosition, len(e.Positions))
+				for j, p := range e.Positions {
+					positions[j] = services.IRCEmotePosition{Start: p.Start, End: p.End}
+				}
+				ircEmotes[i] = services.IRCEmote{
+					ID:        e.ID,
+					Name:      e.Name,
+					Positions: positions,
+				}
+			}
+			parsedMessage = b.emotes.ParseMessageWithIRC(msg.Text, ircEmotes)
+		} else {
+			parsedMessage = b.emotes.ParseMessage(msg.Text)
+		}
 	}
 	b.ws.Broadcast(map[string]any{
 		"type":          "chat",
