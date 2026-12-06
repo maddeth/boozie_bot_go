@@ -34,6 +34,7 @@ type Config struct {
 	PointsEmoji        string      `json:"pointsEmoji"`        // Emoji (default: "🪙", e.g. "🥚", "💰")
 	OpenAI             *OpenAIConf `json:"openai,omitempty"`
 	Spotify            *SpotifyConf `json:"spotify,omitempty"`
+	EntranceSound      *EntranceSoundConf `json:"entranceSound,omitempty"`
 }
 
 type OpenAIConf struct {
@@ -46,10 +47,17 @@ type SpotifyConf struct {
 	ClientID                   string `json:"clientId"`
 	ClientSecret               string `json:"clientSecret"`
 	RedirectURI                string `json:"redirectUri"`
-	SongRequestCost            *int   `json:"songRequestCost,omitempty"`            // eggs charged per !sr (default: 100, 0 = free)
-	SongRequestCooldownSeconds *int   `json:"songRequestCooldownSeconds,omitempty"` // per-user cooldown (default: 60)
-	MaxTrackDurationSeconds    *int   `json:"maxTrackDurationSeconds,omitempty"`    // reject longer tracks (default: 600 = 10 min, 0 = no limit)
-	DuplicateCooldownSeconds   *int   `json:"duplicateCooldownSeconds,omitempty"`   // reject same track if queued in last N seconds (default: 3600 = 60 min, 0 = no limit)
+	SongRequestCost            *int   `json:"songRequestCost,omitempty"`
+	SongRequestCooldownSeconds *int   `json:"songRequestCooldownSeconds,omitempty"`
+	MaxTrackDurationSeconds    *int   `json:"maxTrackDurationSeconds,omitempty"`
+	DuplicateCooldownSeconds   *int   `json:"duplicateCooldownSeconds,omitempty"`
+}
+
+// EntranceSoundConf holds entrance sound feature settings.
+type EntranceSoundConf struct {
+	Cost           int `json:"cost"`           // eggs to unlock (default: 2000)
+	MaxDurationSec int `json:"maxDurationSec"` // max clip length (default: 7)
+	GracePeriodMin int `json:"gracePeriodMin"` // no triggers during intro (default: 10)
 }
 
 // rawConfig is the intermediate struct for JSON unmarshalling.
@@ -130,10 +138,22 @@ func Load(path string) (*Config, error) {
 			v := 600
 			cfg.Spotify.MaxTrackDurationSeconds = &v
 		}
-		// DuplicateCooldownSeconds: nil means default 3600s, explicit 0 means no limit
 		if cfg.Spotify.DuplicateCooldownSeconds == nil {
 			v := 3600
 			cfg.Spotify.DuplicateCooldownSeconds = &v
+		}
+	}
+
+	// Entrance sound defaults
+	if cfg.EntranceSound != nil {
+		if cfg.EntranceSound.Cost == 0 {
+			cfg.EntranceSound.Cost = 2000
+		}
+		if cfg.EntranceSound.MaxDurationSec == 0 {
+			cfg.EntranceSound.MaxDurationSec = 7
+		}
+		if cfg.EntranceSound.GracePeriodMin == 0 {
+			cfg.EntranceSound.GracePeriodMin = 10
 		}
 	}
 

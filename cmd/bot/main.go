@@ -170,6 +170,22 @@ func main() {
 		return tokenMgr.GetAccessToken(cfg.BoozieBotUserID)
 	})
 
+	// --- Entrance Sounds (optional) ---
+	var entranceSoundSvc *services.EntranceSoundService
+	var streamState *bot.StreamState
+	if cfg.EntranceSound != nil {
+		entranceSoundSvc = services.NewEntranceSoundService(db.Pool, cfg.EntranceSound.MaxDurationSec)
+		gracePeriod := time.Duration(cfg.EntranceSound.GracePeriodMin) * time.Minute
+		streamState = bot.NewStreamState(gracePeriod)
+		slog.Info("entrance sounds enabled",
+			"cost", cfg.EntranceSound.Cost,
+			"maxDurationSec", cfg.EntranceSound.MaxDurationSec,
+			"gracePeriodMin", cfg.EntranceSound.GracePeriodMin,
+		)
+	} else {
+		slog.Info("entrance sounds disabled (set entranceSound config to enable)")
+	}
+
 	var obsSvc *services.OBSService
 	if cfg.OBSIP != "" {
 		obsSvc = services.NewOBSService(cfg.OBSIP, cfg.OBSPassword)
@@ -235,7 +251,8 @@ func main() {
 
 	// --- Bot (command router) ---
 	botInstance := bot.New(cfg, chatClient, helixClient, wsServer,
-		userSvc, eggSvc, commandSvc, quoteSvc, poolSvc, shoutoutSvc, userMergeSvc, alertSvc, emoteSvc, spotifySvc)
+		userSvc, eggSvc, commandSvc, quoteSvc, poolSvc, shoutoutSvc, userMergeSvc, alertSvc, emoteSvc, spotifySvc,
+		entranceSoundSvc, streamState)
 	chatClient.OnMessage(botInstance.HandleMessage)
 
 	go func() {
@@ -274,6 +291,9 @@ func main() {
 		streamWasLive = live
 		if live {
 			slog.Info("stream status check", "status", "online")
+			if streamState != nil {
+				streamState.OnStreamOnline()
+			}
 		} else {
 			slog.Info("stream status check", "status", "offline")
 		}
@@ -413,6 +433,9 @@ func main() {
 	handlers.NewWebhookHandler(eventSubHandler, tokenMgr, cfg).Register(mux)
 	handlers.NewStaticHandler(cfg.TTSDirectory).Register(mux)
 	handlers.NewSpotifyHandler(spotifyTokens, spotifySvc, authMW, spotifyEnabled).Register(mux)
+	if entranceSoundSvc != nil {
+		handlers.NewEntranceSoundHandler(entranceSoundSvc, userSvc, authMW).Register(mux)
+	}
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Port,
@@ -433,7 +456,7 @@ func main() {
 
 	// --- Start Periodic Tasks ---
 	periodicCtx, periodicCancel := context.WithCancel(context.Background())
-	go runPeriodicTasks(periodicCtx, cfg, helixClient, botInstance, userSvc, eggSvc, emoteSvc, modSyncSvc, wsServer, eventSubHandler)
+	go runPeriodicTasks(periodicCtx, cfg, helixClient, botInstance, userSvc, eggSvc, emoteSvc, modSyncSvc, wsServer, eventSubHandler, streamState)
 
 	// Drain the auto-shoutout retry queue on its own cadence. Twitch allows one
 	// shoutout per 2 minutes per channel, so retry at that interval.
@@ -493,6 +516,7 @@ func runPeriodicTasks(
 	modSyncSvc *services.ModeratorSyncService,
 	wsServer *ws.Server,
 	eventSub *twitch.EventSubHandler,
+	streamState *bot.StreamState,
 ) {
 	interval := time.Duration(cfg.EggUpdateInterval) * time.Millisecond
 	if interval <= 0 {
@@ -510,7 +534,7 @@ func runPeriodicTasks(
 			slog.Info("periodic tasks stopped")
 			return
 		case <-ticker.C:
-			runPeriodicTick(ctx, cfg, helix, botInstance, userSvc, eggSvc, emoteSvc, modSyncSvc, wsServer, eventSub)
+			runPeriodicTick(ctx, cfg, helix, botInstance, userSvc, eggSvc, emoteSvc, modSyncSvc, wsServer, eventSub, streamState)
 		}
 	}
 }
@@ -548,6 +572,7 @@ func runPeriodicTick(
 	modSyncSvc *services.ModeratorSyncService,
 	wsServer *ws.Server,
 	eventSub *twitch.EventSubHandler,
+	streamState *bot.StreamState,
 ) {
 	// EventSub message ID dedup cleanup
 	eventSub.CleanupSeenIDs()
@@ -569,10 +594,19 @@ func runPeriodicTick(
 		// (which would wrongly reset the per-stream shoutout tracking).
 		slog.Error("stream status check failed", "error", err)
 	} else {
-		// Reset per-stream shoutout tracking on the online->offline edge so
-		// regulars become eligible again on the next stream.
+		// Reset per-stream tracking on the online->offline edge.
 		if streamWasLive && !live {
 			botInstance.ResetStreamShoutouts()
+			botInstance.ResetEntranceSounds()
+			if streamState != nil {
+				streamState.OnStreamOffline()
+			}
+		}
+		// Detect offline->online edge
+		if !streamWasLive && live {
+			if streamState != nil {
+				streamState.OnStreamOnline()
+			}
 		}
 		streamWasLive = live
 	}

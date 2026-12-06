@@ -305,6 +305,50 @@ const chatHTML = `<!DOCTYPE html>
             }).join(' ');
         }
 
+        // --- Entrance sound audio queue ---
+        let entranceAudioQueue = [];
+        let entranceAudioPlaying = false;
+
+        function playEntranceSound(data) {
+            entranceAudioQueue.push(data);
+            if (!entranceAudioPlaying) {
+                playNextEntranceSound();
+            }
+        }
+
+        function playNextEntranceSound() {
+            if (entranceAudioQueue.length === 0) {
+                entranceAudioPlaying = false;
+                return;
+            }
+
+            const data = entranceAudioQueue.shift();
+            const audio = new Audio(data.audioUrl);
+            entranceAudioPlaying = true;
+
+            audio.addEventListener('ended', function() {
+                setTimeout(playNextEntranceSound, 300);
+            });
+
+            audio.addEventListener('error', function() {
+                playNextEntranceSound();
+            });
+
+            // Fallback timeout in case 'ended' doesn't fire
+            const maxDuration = (data.duration || 7000) + 1000;
+            setTimeout(function() {
+                if (entranceAudioPlaying) {
+                    audio.pause();
+                    playNextEntranceSound();
+                }
+            }, maxDuration);
+
+            audio.play().catch(function(e) {
+                console.error('Entrance sound playback failed:', e);
+                playNextEntranceSound();
+            });
+        }
+
         function connectWebSocket() {
             const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const wsHost = wsProtocol + '//' + window.location.host + '/websocket/';
@@ -330,6 +374,8 @@ const chatHTML = `<!DOCTYPE html>
                             data.messages.forEach(function(msg) {
                                 if (msg.type === 'chat') {
                                     addMessage(msg);
+                                } else if (msg.type === 'entrance-sound') {
+                                    playEntranceSound(msg);
                                 } else if (msg.type === 'redemption') {
                                     addRedemption(msg);
                                 }
@@ -337,6 +383,9 @@ const chatHTML = `<!DOCTYPE html>
                         }
                         else if (data.type === 'chat') {
                             addMessage(data);
+                        }
+                        else if (data.type === 'entrance-sound') {
+                            playEntranceSound(data);
                         }
                         else if (data.type === 'redemption') {
                             addRedemption(data);
